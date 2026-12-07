@@ -1711,8 +1711,12 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel) {
     const lines = [];
     lines.push('{bold}作业:{/bold}  ' + (speechDetail.title || ''));
     lines.push('');
+    const scoreOOR = (st.score < 0 || st.score > 100);
     if (st.scored > 0) {
-      lines.push('{bold}计分/朗读题:{/bold}  ' + st.scored + ' 题  →  全部 {bold}' + st.score + '{/bold} 分');
+      lines.push('{bold}计分/朗读题:{/bold}  ' + st.scored + ' 题  →  全部 {bold}' +
+        (scoreOOR ? '{yellow-fg}' : '') + st.score +
+        (scoreOOR ? '{/yellow-fg} {red-fg}(超出 0-100，服务端可能拒收){/red-fg}' : '') +
+        '{/bold} 分');
     }
     if (st.judged > 0) {
       lines.push('{bold}判对错题:{/bold}  ' + st.judged + ' 题  →  ' +
@@ -1788,8 +1792,12 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel) {
  * 焦点会被 rewindFocus 抢走，输入不可靠。这里直接接管 keypress，
  * 自己维护两个输入缓冲区，行为完全确定。
  *
+ * 分数不做 0-100 的硬校验：只要是个整数就接受。越界（>100 或 <0）
+ * 时弹出警告，确认后才继续提交 —— 服务端可能拒收，但决定权在用户。
+ *
  * @param {object}   info     - { title, scored, judged, skipped }
- * @param {function} onConfirm({ score, accuracyRate })   accuracyRate 为 0-1
+ * @param {function} onConfirm({ score, accuracyRate, scoreOutOfRange })
+ *                            accuracyRate 为 0-1；score 为原始输入整数
  * @param {function} onCancel
  */
 function showSpokenBulkInput(info, onConfirm, onCancel) {
@@ -1809,9 +1817,10 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   let field      = 'score';
   let scoreBuf   = '';
   let rateBuf    = '';
-  let scoreError   = '';
-  let rateError    = '';
-  let lastEnterAt  = 0;
+  let hintMsg    = '';
+  let hintKind   = 'error';   // 'error' | 'warn'
+  let lastEnterAt = 0;
+  let confirming  = false;
 
   blessed.box({
     parent: screen, top: 0, left: 0, width: '100%', height: 1,
@@ -1851,9 +1860,9 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     parent: wrap, top: 9, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'white' },
   });
-  const errorLine = blessed.box({
+  const hintLine = blessed.box({
     parent: wrap, top: 11, left: 2, width: W - 6, height: 1,
-    content: '', tags: true, style: { fg: 'red' },
+    content: '', tags: true, style: { fg: 'white' },
   });
   const preview = blessed.box({
     parent: wrap, top: 13, left: 2, width: W - 6, height: 1,
@@ -1867,15 +1876,22 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   });
   blessed.box({
     parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-    content: '  直接输入数字即可，两个值只填一次，程序自动套用到全部题目',
+    content: '  分数不做范围校验，超出 0-100 会先向你确认',
     style: { fg: 'black', bg: 'blue' },
   });
 
-  function scoreVal() {
-    if (scoreBuf === '') return null;
+  /** 分数：任意整数（含负数）→ 数字；空 → null；非法 → NaN 用 isScoreParsed 判断 */
+  function scoreNum() {
+    if (scoreBuf === '' || scoreBuf === '-') return null;
     const v = parseInt(scoreBuf, 10);
-    if (isNaN(v) || v < 0 || v > 100) return null;
-    return v;
+    return isNaN(v) ? null : v;
+  }
+  function scoreInvalid() {
+    return scoreBuf !== '' && scoreBuf !== '-' && scoreNum() === null;
+  }
+  function scoreOut() {
+    const v = scoreNum();
+    return v !== null && (v < 0 || v > 100);
   }
   function rateVal() {
     if (rateBuf === '') return null;
@@ -1885,44 +1901,53 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   }
 
   function render() {
-    const cursor = '{bold}[_]{/bold}';
+    const cursorBg = '{black-bg}{white-fg} ';
 
     // 分数行
+    const scoreText = '计分题分数 (任意整数):  ';
     if (field === 'score') {
       scoreLine.setContent(
-        '计分题分数 (0-100):  ' + '{black-bg}{white-fg} ' +
-        (scoreBuf || '') + ' ' + '{/white-fg}{/black-bg}' + (scoreBuf === '' ? ' {gray-fg}默认 100{/gray-fg}' : '')
+        scoreText + cursorBg + (scoreBuf || '') + ' {/white-fg}{/black-bg}' +
+        (scoreBuf === '' ? ' {gray-fg}默认 100{/gray-fg}' : '')
       );
     } else {
       scoreLine.setContent(
-        '计分题分数 (0-100):  ' + '{gray-fg}' + (scoreBuf === '' ? '默认 100' : scoreBuf) + '{/gray-fg}'
+        scoreText + (scoreOut() ? '{yellow-fg}' : '{gray-fg}') +
+        (scoreBuf === '' ? '默认 100' : scoreBuf) +
+        (scoreOut() ? '{/yellow-fg}' : '{/gray-fg}')
       );
     }
 
     // 正确率行
-    const rateHidden = !HAS_JUDGE;
-    if (rateHidden) {
+    if (!HAS_JUDGE) {
       rateLine.setContent('判断题正确率 (%):  {gray-fg}本作业无判对错题目，忽略{/gray-fg}');
     } else if (field === 'rate') {
       rateLine.setContent(
-        '判断题正确率 (%):  ' + '{black-bg}{white-fg} ' +
-        (rateBuf || '') + ' ' + '{/white-fg}{/black-bg}' + (rateBuf === '' ? ' {gray-fg}默认 100{/gray-fg}' : '')
+        '判断题正确率 (%):  ' + cursorBg + (rateBuf || '') + ' {/white-fg}{/black-bg}' +
+        (rateBuf === '' ? ' {gray-fg}默认 100{/gray-fg}' : '')
       );
     } else {
       rateLine.setContent(
-        '判断题正确率 (%):  ' + '{gray-fg}' + (rateBuf === '' ? '默认 100' : rateBuf) + '{/gray-fg}'
+        '判断题正确率 (%):  {gray-fg}' + (rateBuf === '' ? '默认 100' : rateBuf) + '{/gray-fg}'
       );
     }
 
-    // 错误
-    const err = field === 'score' ? scoreError : rateError;
-    errorLine.setContent(err ? '  ✗ ' + err : '');
+    // 提示行
+    if (hintMsg) {
+      hintLine.setContent('  ' + (hintKind === 'warn' ? '{yellow-fg}' : '{red-fg}') +
+        hintMsg + (hintKind === 'warn' ? '{/yellow-fg}' : '{/red-fg}'));
+    } else {
+      hintLine.setContent('');
+    }
 
     // 预览
-    const s = scoreVal();
+    const s = scoreNum();
     const r = rateVal();
     const parts = [];
-    if (scored > 0) parts.push(scored + ' 题 → ' + (s === null ? 100 : s) + ' 分');
+    if (scored > 0) {
+      parts.push(scored + ' 题 → ' + (s === null ? 100 : s) + ' 分' +
+        (s !== null && (s < 0 || s > 100) ? ' {yellow-fg}(越界){/yellow-fg}' : ''));
+    }
     if (HAS_JUDGE) {
       const rate = r === null ? 1 : r;
       const ok = Math.round(judged * rate);
@@ -1933,28 +1958,149 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     screen.render();
   }
 
+  // ── 越界确认弹窗 ──────────────────────────────────────────
+
+  function askForceContinue() {
+    confirming = true;
+    const v = scoreNum();
+
+    const overlay = blessed.box({
+      parent: screen,
+      top: 'center', left: 'center',
+      width: 64, height: 14,
+      border: { type: 'line' },
+      label: ' 分数超出常规范围 ',
+      tags: true,
+      style: { border: { fg: 'yellow' } },
+    });
+
+    const body = [
+      '',
+      '  你输入的分数是  {bold}{yellow-fg}' + v + '{/yellow-fg}{/bold}',
+      '',
+      '  超出常规范围 {bold}0 - 100{/bold}，',
+      '  服务端很可能校验失败并返回错误。',
+      '',
+      '  是否强制继续提交？',
+    ].join('\n');
+
+    blessed.box({
+      parent: overlay, top: 0, left: 1, width: 60, height: 8,
+      content: body, tags: true, style: { fg: 'white' },
+    });
+
+    const bar = blessed.box({
+      parent: overlay, top: 9, left: 1, width: 60, height: 1,
+      content: '', tags: true, style: { fg: 'white' },
+    });
+
+    const help = blessed.box({
+      parent: overlay, top: 11, left: 1, width: 60, height: 1,
+      content: '  Tab 切换   Enter 确认   ESC 返回修改',
+      tags: true, style: { fg: 'gray' },
+    });
+
+    let pick = 0;             // 0 = 返回修改，1 = 强制继续
+    const labels = ['返回修改', '强制继续，风险自担'];
+    // 打开弹窗的那次回车会继续冒泡到这里，先屏蔽一小段时间
+    let lastActAt = Date.now();
+
+    function renderBar() {
+      const parts = labels.map(function (l, i) {
+        return i === pick
+          ? ' {black-bg}{yellow-fg}{bold} ' + l + ' {/bold}{/yellow-fg}{/black-bg} '
+          : '   ' + l + '   ';
+      });
+      bar.setContent('{center}' + parts.join('') + '{/center}');
+      screen.render();
+    }
+
+    function close() {
+      overlay.detach();
+      confirming = false;
+      screen.focused = null;
+      screen.removeListener('keypress', onKey);
+      // 吃掉关闭弹窗那次回车残留的重复事件（blessed 会把 \r 派发两次）
+      lastEnterAt = Date.now();
+    }
+
+    function onKey(ch, key) {
+      if (!key || !confirming) return;
+      const now = Date.now();
+      if (now - lastActAt < 120) return;
+
+      const name = key.name;
+
+      if (name === 'tab' || name === 'left' || name === 'right') {
+        lastActAt = now;
+        pick = pick === 0 ? 1 : 0;
+        renderBar();
+        return;
+      }
+      if (name === 'escape') {
+        lastActAt = now;
+        close();
+        field = 'score';
+        hintMsg = '已取消，请修改分数';
+        hintKind = 'warn';
+        render();
+        return;
+      }
+      if (name === 'enter' || name === 'return') {
+        lastActAt = now;
+        if (pick === 1) {
+          close();
+          doSubmit();
+        } else {
+          close();
+          field = 'score';
+          hintMsg = '已取消，请修改分数';
+          hintKind = 'warn';
+          render();
+        }
+      }
+    }
+
+    screen.on('keypress', onKey);
+    renderBar();
+  }
+
+  // ── 提交 ──────────────────────────────────────────────────
+
+  function doSubmit() {
+    screen.removeListener('keypress', keyHandlers.keypress);
+    const s = scoreNum();
+    const out = {
+      score:          s === null ? 100 : s,
+      accuracyRate:   (HAS_JUDGE && rateVal() !== null) ? rateVal() : 1,
+      scoreOutOfRange: (s !== null && (s < 0 || s > 100)),
+    };
+    if (onConfirm) onConfirm(out);
+  }
+
   function finish() {
-    // 校验并归一化；非法输入时清空缓冲，避免用户被残留数字卡死
-    if (scoreBuf !== '' && scoreVal() === null) {
+    // 非法（根本不是数字）才拦，范围不拦
+    if (scoreInvalid()) {
       field = 'score';
       scoreBuf = '';
-      scoreError = '分数必须是 0-100 的整数，请重新输入';
+      hintMsg = '请输入整数（可带负号）';
+      hintKind = 'error';
       render();
       return;
     }
     if (HAS_JUDGE && rateBuf !== '' && rateVal() === null) {
       field = 'rate';
       rateBuf = '';
-      rateError = '正确率必须是 0-100 的数字，请重新输入';
+      hintMsg = '正确率必须是 0-100 的数字';
+      hintKind = 'error';
       render();
       return;
     }
-    screen.removeListener('keypress', keyHandlers.keypress);
-    const out = {
-      score:          scoreVal() === null ? 100 : scoreVal(),
-      accuracyRate:   (HAS_JUDGE && rateVal() !== null) ? rateVal() : 1,
-    };
-    if (onConfirm) onConfirm(out);
+    if (scoreOut()) {
+      askForceContinue();
+      return;
+    }
+    doSubmit();
   }
 
   const keyHandlers = {};
@@ -1962,9 +2108,11 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   keyHandlers.keypress = function (ch, key) {
     if (!key) return;
     const name = key.name;
+    if (confirming) return;   // 弹窗期间由 list 自己处理
 
     if (name === 'tab') {
       if (HAS_JUDGE) field = field === 'score' ? 'rate' : 'score';
+      hintMsg = '';
       render();
       return;
     }
@@ -1978,14 +2126,14 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
       if (now - lastEnterAt < 120) return;
       lastEnterAt = now;
       if (field === 'score' && HAS_JUDGE) {
-        // 跳到正确率
-        if (scoreBuf !== '' && scoreVal() === null) {
+        if (scoreInvalid()) {
           scoreBuf = '';
-          scoreError = '分数必须是 0-100 的整数，请重新输入';
+          hintMsg = '请输入整数（可带负号）';
+          hintKind = 'error';
           render();
           return;
         }
-        scoreError = '';
+        hintMsg = '';
         field = 'rate';
         render();
         return;
@@ -1994,24 +2142,38 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
       return;
     }
     if (name === 'backspace') {
-      if (field === 'score') { scoreBuf = scoreBuf.slice(0, -1); scoreError = ''; }
-      else                   { rateBuf  = rateBuf.slice(0, -1);  rateError  = ''; }
+      if (field === 'score') { scoreBuf = scoreBuf.slice(0, -1); }
+      else                   { rateBuf  = rateBuf.slice(0, -1);  }
+      hintMsg = '';
       render();
       return;
     }
 
-    // 数字 / 小数点
-    if (ch && /^[0-9.]$/.test(ch)) {
+    // 数字 / 负号 / 小数点
+    if (ch && /^[0-9.\-]$/.test(ch)) {
       if (field === 'score') {
-        if (ch === '.') return;                 // 分数只要整数
-        if (scoreBuf.length >= 3) return;       // 最多 3 位
+        if (ch === '.') return;                       // 分数只要整数
+        if (ch === '-') {
+          // 负号只能在开头，且只出现一次
+          if (scoreBuf !== '') return;
+          scoreBuf = '-';
+          hintMsg = '';
+          render();
+          return;
+        }
+        if (scoreBuf.length >= 6) return;             // 支持 -99999
         scoreBuf += ch;
-        scoreError = '';
+        hintMsg = '';
+        if (scoreOut()) {
+          hintMsg = '⚠ 分数 ' + scoreNum() + ' 超出 0-100，继续将需要确认';
+          hintKind = 'warn';
+        }
       } else {
+        if (ch === '-') return;                       // 正确率不允许负数
         if (ch === '.' && rateBuf.includes('.')) return;
         if (rateBuf.length >= 4) return;
         rateBuf += ch;
-        rateError = '';
+        hintMsg = '';
       }
       render();
     }

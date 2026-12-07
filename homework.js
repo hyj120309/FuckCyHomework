@@ -823,10 +823,19 @@ function summarizeSpokenQuestions(speechDetail) {
   return out;
 }
 
-function clampScore(v, dflt) {
+/**
+ * 分数不做 0-100 钳制 —— 用户可能想提交任意整数（服务端会自行校验）。
+ * 仅解析成整数，非法值才回退默认。
+ */
+function normalizeScore(v, dflt) {
   const n = typeof v === 'number' ? v : parseInt(v, 10);
   if (isNaN(n)) return dflt;
-  return Math.min(100, Math.max(0, Math.round(n)));
+  return Math.round(n);
+}
+
+/** 保留旧名，语义同 normalizeScore（不钳制范围） */
+function clampScore(v, dflt) {
+  return normalizeScore(v, dflt);
 }
 
 function clampRate(v, dflt) {
@@ -945,6 +954,7 @@ module.exports = {
   answerTypeName,
   summarizeSpokenQuestions,
   buildBulkSpokenAnswers,
+  normalizeScore,
   clampScore,
   clampRate,
 };
