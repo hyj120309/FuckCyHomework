@@ -260,7 +260,7 @@ async function showHomeworkDetailScreen(hwItem) {
       actions = ['提交答案', '在浏览器打开', '返回'];
       break;
     case 'speech':
-      actions = ['完成语音作业', '在浏览器打开', '返回'];
+      actions = ['⚡ 一键提交', '完成语音作业', '在浏览器打开', '返回'];
       break;
     case 'punchcard':
       actions = ['在浏览器打开', '上传打卡文件', '返回'];
@@ -322,6 +322,47 @@ async function handleHomeworkAction(action, hw) {
 
           if (result && result.success) {
             ui.showNotification('提交成功！', 'success');
+            showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+          } else {
+            ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
+            showHomeworkDetailScreen(hw);
+          }
+        },
+        function onCancel() {
+          showHomeworkDetailScreen(hw);
+        }
+      );
+      break;
+    }
+
+    case '⚡ 一键提交': {
+      // 1. 拉取题目
+      const bulkLoader = ui.showLoading('获取语音作业题目...');
+      let speechDetail = null;
+      try {
+        speechDetail = await homework.getSpeechHomeworkDetail(state.token, state.cookies, hw);
+      } catch (_) {}
+      bulkLoader.hide();
+
+      if (!speechDetail) {
+        ui.showNotification('获取语音作业题目失败', 'error');
+        showHomeworkDetailScreen(hw);
+        return;
+      }
+
+      // 2. 一次输入分数 + 正确率 → 3. 自动套用 → 4. 提交
+      ui.showSpeechBulkSubmit(
+        speechDetail,
+        async function onSubmit(answers) {
+          const submitLoader = ui.showLoading('提交语音作业...');
+          let result = null;
+          try {
+            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers);
+          } catch (_) {}
+          submitLoader.hide();
+
+          if (result && result.success) {
+            ui.showNotification('提交成功！共 ' + answers.length + ' 题', 'success');
             showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
           } else {
             ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');

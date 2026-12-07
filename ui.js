@@ -1,6 +1,7 @@
 'use strict';
 
 const blessed = require('blessed');
+const homework = require('./homework');
 
 let screen = null;
 
@@ -1124,6 +1125,9 @@ function showSettings(config, onSave, onBack) {
 function showSpeechHomework(speechDetail, onSubmit, onCancel) {
   if (!speechDetail) { if (onCancel) onCancel(); return; }
 
+  // 全流程共享的题目统计（由 showDetailPage 重新计算）
+  let totalSupported = 0, totalManualJudge = 0, totalSkipped = 0;
+
   // ── 阶段1：详情页 ──────────────────────────────────────────
 
   function showDetailPage() {
@@ -1136,16 +1140,14 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
     });
 
     const cats = speechDetail.hwSpokenCategoryList || [];
-
-  // 统计
-  let totalSupported = 0, totalManualJudge = 0, totalSkipped = 0;
-  for (const cat of cats) {
-    for (const q of (cat.questions || [])) {
-      if (q.supported)         totalSupported++;
-      else if (q.manualJudge)  totalManualJudge++;
-      else                     totalSkipped++;
+    totalSupported = 0; totalManualJudge = 0; totalSkipped = 0;
+    for (const cat of cats) {
+      for (const q of (cat.questions || [])) {
+        if (q.supported)         totalSupported++;
+        else if (q.manualJudge)  totalManualJudge++;
+        else                     totalSkipped++;
+      }
     }
-  }
 
     const lines = [];
     lines.push('{bold}标题:{/bold}  ' + (speechDetail.title || ''));
@@ -1201,9 +1203,9 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
 
     blessed.box({
       parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
-      content: totalSupported > 0
-        ? '  Enter 开始答题   ESC 返回'
-        : '  ESC 返回',
+      content: totalSupported + totalManualJudge > 0
+        ? '  Enter 逐题答题   S 一键提交   ESC 返回'
+        : '  S 一键提交   ESC 返回',
       style: { fg: 'black', bg: 'blue' },
     });
     blessed.box({
@@ -1215,20 +1217,39 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
     function enterHandler() {
       screen.unkey(['enter'], enterHandler);
       screen.unkey(['escape'], escHandler);
+      screen.unkey(['s'], bulkHandler);
       startAnswering();
     }
     function escHandler() {
       screen.unkey(['escape'], escHandler);
       screen.unkey(['enter'], enterHandler);
+      screen.unkey(['s'], bulkHandler);
       if (onCancel) onCancel();
     }
-    if (totalSupported > 0) {
+    function bulkHandler() {
+      screen.unkey(['enter'], enterHandler);
+      screen.unkey(['escape'], escHandler);
+      screen.unkey(['s'], bulkHandler);
+      startBulkSubmit();
+    }
+    if (totalSupported + totalManualJudge > 0) {
       screen.key(['enter'], enterHandler);
+      screen.key(['s'], bulkHandler);
     }
     screen.key(['escape'], escHandler);
 
     box.focus();
     screen.render();
+  }
+
+  // ── 阶段1.5：一键提交（只输入一次分数 + 正确率） ─────────────
+
+  function startBulkSubmit() {
+    showSpeechBulkSubmit(
+      speechDetail,
+      function (answers) { if (onSubmit) onSubmit(answers); },
+      function () { showDetailPage(); }
+    );
   }
 
   // ── 阶段2：逐题作答 ───────────────────────────────────────
@@ -1598,7 +1619,7 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
     renderQuestion();
   }
 
-  // ── 工具：构建题目显示标签 ────────────────────────────────
+    // ── 工具：构建题目显示标签 ────────────────────────────────
 
   function buildQuestionLabel(q) {
     if (q.kind === 'word') {
@@ -1621,6 +1642,390 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
   showDetailPage();
 }
 
+
+// ─────────────────────────────────────────────
+// showSpeechBulkSubmit
+// ─────────────────────────────────────────────
+
+/**
+ * 语音作业「一键提交」完整流程（独立入口，不经过详情页）：
+ *
+ *   1. 汇总题目 → 显示统计
+ *   2. 只让用户输入一次「分数」+「正确率」
+ *   3. 提交前确认页
+ *   4. 回调 onSubmit(answers)
+ *
+ * @param {object}   speechDetail - getSpeechHomeworkDetail 返回值
+ * @param {function} onSubmit(answers)
+ * @param {function} onCancel
+ */
+function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel) {
+  if (!speechDetail) { if (onCancel) onCancel(); return; }
+
+  const stats = homework.summarizeSpokenQuestions(speechDetail);
+
+  if (stats.total === 0) {
+    showNotification('本作业无可提交题目', 'error');
+    if (onCancel) onCancel();
+    return;
+  }
+  if (stats.scored + stats.judged === 0) {
+    showNotification('本作业题目类型暂不支持自动提交', 'error');
+    if (onCancel) onCancel();
+    return;
+  }
+
+  function askParams() {
+    showSpokenBulkInput(
+      {
+        title:   speechDetail.title,
+        scored:  stats.scored,
+        judged:  stats.judged,
+        skipped: stats.skipped,
+      },
+      function (vals) {
+        const built = homework.buildBulkSpokenAnswers(speechDetail, {
+          score:        vals.score,
+          accuracyRate: vals.accuracyRate,
+        });
+        confirmAndSubmit(built, vals);
+      },
+      function () {
+        if (onCancel) onCancel();
+      }
+    );
+  }
+
+  function confirmAndSubmit(built, vals) {
+    clearScreen();
+
+    const st = built.stats;
+    const W  = 68;
+
+    blessed.box({
+      parent: screen, top: 0, left: 0, width: '100%', height: 1,
+      content: '  一键提交 · 确认',
+      style: { fg: 'black', bg: 'yellow', bold: true },
+    });
+
+    const lines = [];
+    lines.push('{bold}作业:{/bold}  ' + (speechDetail.title || ''));
+    lines.push('');
+    if (st.scored > 0) {
+      lines.push('{bold}计分/朗读题:{/bold}  ' + st.scored + ' 题  →  全部 {bold}' + st.score + '{/bold} 分');
+    }
+    if (st.judged > 0) {
+      lines.push('{bold}判对错题:{/bold}  ' + st.judged + ' 题  →  ' +
+        '{green-fg}对 ' + st.correct + '{/green-fg} / {red-fg}错 ' + st.wrong + '{/red-fg}' +
+        '   (正确率 ' + Math.round(st.rate * 100) + '%)');
+    } else {
+      lines.push('{bold}判对错题:{/bold}  无');
+    }
+    if (st.total === 0) lines.push('{red-fg}没有可提交的题目{/red-fg}');
+    lines.push('{bold}合计提交:{/bold}  ' + st.total + ' 题');
+
+    blessed.box({
+      parent: screen, top: 2, left: 1, width: '100%-2', height: 11,
+      border: { type: 'line' },
+      label: ' 即将提交 ',
+      tags: true,
+      content: lines.join('\n'),
+      style: { border: { fg: 'yellow' } },
+    });
+
+    const list = blessed.list({
+      parent: screen, top: 14, left: 1, width: '100%-2', height: 6,
+      border: { type: 'line' },
+      label: ' 操作 ',
+      keys: true, vi: false, mouse: true,
+      items: [
+        '  ✓ 确认提交  ',
+        '  ✎ 重新输入分数/正确率  ',
+        '  ✗ 取消  ',
+      ],
+      style: {
+        border: { fg: 'yellow' },
+        selected: { fg: 'black', bg: 'yellow', bold: true },
+        item: { fg: 'white' },
+      },
+    });
+
+    const handlers = {};
+
+    handlers.esc = function () {
+      screen.unkey(['escape'], handlers.esc);
+      if (onCancel) onCancel();
+    };
+
+    list.on('select', function (item, index) {
+      screen.unkey(['escape'], handlers.esc);
+      if (index === 0) {
+        if (onSubmit) onSubmit(built.answers);
+      } else if (index === 1) {
+        askParams();
+      } else {
+        if (onCancel) onCancel();
+      }
+    });
+
+    screen.key(['escape'], handlers.esc);
+    list.select(0);
+    list.focus();
+    screen.render();
+  }
+
+  askParams();
+}
+
+// ─────────────────────────────────────────────
+// showSpokenBulkInput
+// ─────────────────────────────────────────────
+
+/**
+ * 一键提交参数输入页：一次输入「计分题分数」和「判对错题正确率」。
+ *
+ * 不使用 blessed textbox —— 它依赖 grabKeys/focus 轮转，在自绘页面里
+ * 焦点会被 rewindFocus 抢走，输入不可靠。这里直接接管 keypress，
+ * 自己维护两个输入缓冲区，行为完全确定。
+ *
+ * @param {object}   info     - { title, scored, judged, skipped }
+ * @param {function} onConfirm({ score, accuracyRate })   accuracyRate 为 0-1
+ * @param {function} onCancel
+ */
+function showSpokenBulkInput(info, onConfirm, onCancel) {
+  clearScreen();
+  // 本页自行接管 keypress，清掉残留焦点，避免旧控件的输入逻辑干扰
+  screen.focused = null;
+  info = info || {};
+
+  const scored  = info.scored  || 0;
+  const judged  = info.judged  || 0;
+  const skipped = info.skipped || 0;
+
+  const W = 64;
+  const HAS_JUDGE = judged > 0;
+
+  // 输入状态：field = 'score' | 'rate'
+  let field      = 'score';
+  let scoreBuf   = '';
+  let rateBuf    = '';
+  let scoreError   = '';
+  let rateError    = '';
+  let lastEnterAt  = 0;
+
+  blessed.box({
+    parent: screen, top: 0, left: 0, width: '100%', height: 1,
+    content: '  一键提交 · ' + (info.title || '语音作业'),
+    style: { fg: 'black', bg: 'cyan', bold: true },
+  });
+
+  const wrap = blessed.box({
+    parent: screen,
+    top: 'center', left: 'center',
+    width: W, height: 18,
+    border: { type: 'line' },
+    label: ' 一键提交 ',
+    tags: true,
+    style: { border: { fg: 'yellow' } },
+  });
+
+  const summaryLines = [
+    '{bold}自动作答 {/bold}' + (scored + judged) + ' 题：',
+    '  {green-fg}●{/green-fg} 计分/朗读题  {bold}' + scored + '{/bold} 题  →  统一填入分数',
+    '  {yellow-fg}●{/yellow-fg} 判对错题    {bold}' + judged + '{/bold} 题  →  按正确率自动判对/错',
+    skipped > 0 ? '  {red-fg}●{/red-fg} 不支持题    ' + skipped + ' 题  →  跳过' : '',
+  ].filter(Boolean).join('\n');
+
+  blessed.box({
+    parent: wrap, top: 1, left: 2, width: W - 6, height: 4,
+    content: summaryLines, tags: true,
+    style: { fg: 'white' },
+  });
+
+  // 字段行（内容动态刷新）
+  const scoreLine = blessed.box({
+    parent: wrap, top: 7, left: 2, width: W - 6, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+  const rateLine = blessed.box({
+    parent: wrap, top: 9, left: 2, width: W - 6, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+  const errorLine = blessed.box({
+    parent: wrap, top: 11, left: 2, width: W - 6, height: 1,
+    content: '', tags: true, style: { fg: 'red' },
+  });
+  const preview = blessed.box({
+    parent: wrap, top: 13, left: 2, width: W - 6, height: 1,
+    content: '', tags: true, style: { fg: 'cyan' },
+  });
+
+  blessed.box({
+    parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
+    content: '  Tab 切换   Enter 下一步 / 提交   Backspace 删除   ESC 取消',
+    style: { fg: 'black', bg: 'blue' },
+  });
+  blessed.box({
+    parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
+    content: '  直接输入数字即可，两个值只填一次，程序自动套用到全部题目',
+    style: { fg: 'black', bg: 'blue' },
+  });
+
+  function scoreVal() {
+    if (scoreBuf === '') return null;
+    const v = parseInt(scoreBuf, 10);
+    if (isNaN(v) || v < 0 || v > 100) return null;
+    return v;
+  }
+  function rateVal() {
+    if (rateBuf === '') return null;
+    const v = parseFloat(rateBuf);
+    if (isNaN(v) || v < 0 || v > 100) return null;
+    return v / 100;
+  }
+
+  function render() {
+    const cursor = '{bold}[_]{/bold}';
+
+    // 分数行
+    if (field === 'score') {
+      scoreLine.setContent(
+        '计分题分数 (0-100):  ' + '{black-bg}{white-fg} ' +
+        (scoreBuf || '') + ' ' + '{/white-fg}{/black-bg}' + (scoreBuf === '' ? ' {gray-fg}默认 100{/gray-fg}' : '')
+      );
+    } else {
+      scoreLine.setContent(
+        '计分题分数 (0-100):  ' + '{gray-fg}' + (scoreBuf === '' ? '默认 100' : scoreBuf) + '{/gray-fg}'
+      );
+    }
+
+    // 正确率行
+    const rateHidden = !HAS_JUDGE;
+    if (rateHidden) {
+      rateLine.setContent('判断题正确率 (%):  {gray-fg}本作业无判对错题目，忽略{/gray-fg}');
+    } else if (field === 'rate') {
+      rateLine.setContent(
+        '判断题正确率 (%):  ' + '{black-bg}{white-fg} ' +
+        (rateBuf || '') + ' ' + '{/white-fg}{/black-bg}' + (rateBuf === '' ? ' {gray-fg}默认 100{/gray-fg}' : '')
+      );
+    } else {
+      rateLine.setContent(
+        '判断题正确率 (%):  ' + '{gray-fg}' + (rateBuf === '' ? '默认 100' : rateBuf) + '{/gray-fg}'
+      );
+    }
+
+    // 错误
+    const err = field === 'score' ? scoreError : rateError;
+    errorLine.setContent(err ? '  ✗ ' + err : '');
+
+    // 预览
+    const s = scoreVal();
+    const r = rateVal();
+    const parts = [];
+    if (scored > 0) parts.push(scored + ' 题 → ' + (s === null ? 100 : s) + ' 分');
+    if (HAS_JUDGE) {
+      const rate = r === null ? 1 : r;
+      const ok = Math.round(judged * rate);
+      parts.push('判对 {green-fg}' + ok + '{/green-fg} / 判错 {red-fg}' + (judged - ok) + '{/red-fg}');
+    }
+    preview.setContent(parts.length ? '  {bold}预览:{/bold} ' + parts.join('   ') : '');
+
+    screen.render();
+  }
+
+  function finish() {
+    // 校验并归一化；非法输入时清空缓冲，避免用户被残留数字卡死
+    if (scoreBuf !== '' && scoreVal() === null) {
+      field = 'score';
+      scoreBuf = '';
+      scoreError = '分数必须是 0-100 的整数，请重新输入';
+      render();
+      return;
+    }
+    if (HAS_JUDGE && rateBuf !== '' && rateVal() === null) {
+      field = 'rate';
+      rateBuf = '';
+      rateError = '正确率必须是 0-100 的数字，请重新输入';
+      render();
+      return;
+    }
+    screen.removeListener('keypress', keyHandlers.keypress);
+    const out = {
+      score:          scoreVal() === null ? 100 : scoreVal(),
+      accuracyRate:   (HAS_JUDGE && rateVal() !== null) ? rateVal() : 1,
+    };
+    if (onConfirm) onConfirm(out);
+  }
+
+  const keyHandlers = {};
+
+  keyHandlers.keypress = function (ch, key) {
+    if (!key) return;
+    const name = key.name;
+
+    if (name === 'tab') {
+      if (HAS_JUDGE) field = field === 'score' ? 'rate' : 'score';
+      render();
+      return;
+    }
+    if (name === 'escape') {
+      keyHandlers.escape();
+      return;
+    }
+    if (name === 'enter' || name === 'return') {
+      // 同一个 \r 会被 blessed 派发两次（enter + return），去重
+      const now = Date.now();
+      if (now - lastEnterAt < 120) return;
+      lastEnterAt = now;
+      if (field === 'score' && HAS_JUDGE) {
+        // 跳到正确率
+        if (scoreBuf !== '' && scoreVal() === null) {
+          scoreBuf = '';
+          scoreError = '分数必须是 0-100 的整数，请重新输入';
+          render();
+          return;
+        }
+        scoreError = '';
+        field = 'rate';
+        render();
+        return;
+      }
+      finish();
+      return;
+    }
+    if (name === 'backspace') {
+      if (field === 'score') { scoreBuf = scoreBuf.slice(0, -1); scoreError = ''; }
+      else                   { rateBuf  = rateBuf.slice(0, -1);  rateError  = ''; }
+      render();
+      return;
+    }
+
+    // 数字 / 小数点
+    if (ch && /^[0-9.]$/.test(ch)) {
+      if (field === 'score') {
+        if (ch === '.') return;                 // 分数只要整数
+        if (scoreBuf.length >= 3) return;       // 最多 3 位
+        scoreBuf += ch;
+        scoreError = '';
+      } else {
+        if (ch === '.' && rateBuf.includes('.')) return;
+        if (rateBuf.length >= 4) return;
+        rateBuf += ch;
+        rateError = '';
+      }
+      render();
+    }
+  };
+
+  keyHandlers.escape = function () {
+    screen.removeListener('keypress', keyHandlers.keypress);
+    if (onCancel) onCancel();
+  };
+
+  screen.on('keypress', keyHandlers.keypress);
+
+  render();
+}
 
 // ─────────────────────────────────────────────
 // showFileUploadTest
@@ -1730,5 +2135,7 @@ module.exports = {
   showPersonalInfo,
   showSettings,
   showSpeechHomework,
+  showSpokenBulkInput,
+  showSpeechBulkSubmit,
   showFileUploadTest,
 };

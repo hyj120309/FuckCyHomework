@@ -801,6 +801,128 @@ async function submitSpokenHomework(token, cookies, hw, answers) {
 }
 
 // ---------------------------------------------------------------------------
+// Bulk (one-tap) spoken answer building
+// ---------------------------------------------------------------------------
+
+/**
+ * Count the questions of a speech homework by handling class.
+ * @param {object} speechDetail - getSpeechHomeworkDetail() result
+ * @returns {{total:number, scored:number, judged:number, skipped:number}}
+ */
+function summarizeSpokenQuestions(speechDetail) {
+  const out = { total: 0, scored: 0, judged: 0, skipped: 0 };
+  const cats = (speechDetail && speechDetail.hwSpokenCategoryList) || [];
+  for (const cat of cats) {
+    for (const q of (cat.questions || [])) {
+      out.total++;
+      if (isAnswerTypeSupported(q.answerType))      out.scored++;
+      else if (isAnswerTypeManualJudge(q.answerType)) out.judged++;
+      else                                            out.skipped++;
+    }
+  }
+  return out;
+}
+
+function clampScore(v, dflt) {
+  const n = typeof v === 'number' ? v : parseInt(v, 10);
+  if (isNaN(n)) return dflt;
+  return Math.min(100, Math.max(0, Math.round(n)));
+}
+
+function clampRate(v, dflt) {
+  const n = typeof v === 'number' ? v : parseFloat(v);
+  if (isNaN(n)) return dflt;
+  if (n > 1) n = n / 100;            // accept 85 or 0.85
+  return Math.min(1, Math.max(0, n));
+}
+
+/**
+ * Build a complete answer list from ONE score + ONE accuracy rate.
+ *
+ *  - 朗读/跟读类 (supported)      → score = 用户输入分数，无录音附件
+ *  - 判对错类 (manualJudge)        → 按正确率均匀判定「对/错」，
+ *                                    对 → score 100 + studentAnswer 用标准答案，
+ *                                    错 → score 0、studentAnswer 留空
+ *
+ * 「对」的题号在判对错题目中均匀分布，而不是全部堆在前面，
+ * 这样正确率既准确又看起来自然。
+ *
+ * @param {object} speechDetail
+ * @param {object} opts - { score: 0-100, accuracyRate: 0-1 或 0-100 }
+ * @returns {{ answers: Array, stats: object }}
+ */
+function buildBulkSpokenAnswers(speechDetail, opts) {
+  const o = opts || {};
+  const score = clampScore(o.score, 100);
+  const rate  = clampRate(o.accuracyRate, 1);
+
+  const entries = [];
+  const cats = (speechDetail && speechDetail.hwSpokenCategoryList) || [];
+  for (const cat of cats) {
+    for (const q of (cat.questions || [])) {
+      if (isAnswerTypeSupported(q.answerType) || isAnswerTypeManualJudge(q.answerType)) {
+        entries.push({ q, categoryType: cat.categoryType });
+      }
+    }
+  }
+
+  // 判对错题目的下标（在 entries 中的位置）
+  const judgePositions = [];
+  entries.forEach((e, i) => {
+    if (isAnswerTypeManualJudge(e.q.answerType)) judgePositions.push(i);
+  });
+
+  const nJudge   = judgePositions.length;
+  const nCorrect = Math.round(nJudge * rate);
+  const nWrong   = nJudge - nCorrect;
+
+  // 均匀撒点：把「错题」等间距铺在判对错题目里（而不是全堆在开头）
+  const wrongLocal = new Set();
+  if (nWrong > 0) {
+    for (let m = 0; m < nWrong; m++) {
+      let idx = Math.floor(((m + 0.5) * nJudge) / nWrong);
+      if (idx > nJudge - 1) idx = nJudge - 1;
+      while (wrongLocal.has(idx) && idx < nJudge - 1) idx++;
+      wrongLocal.add(idx);
+    }
+    // 兜底：极端取整下不足时从后往前补
+    for (let i = nJudge - 1; wrongLocal.size < nWrong && i >= 0; i--) wrongLocal.add(i);
+  }
+  const correctSet = new Set();
+  judgePositions.forEach((pos, k) => { if (!wrongLocal.has(k)) correctSet.add(pos); });
+
+  const answers = entries.map((e, i) => {
+    const q      = e.q;
+    const manual = isAnswerTypeManualJudge(q.answerType);
+    const isOk   = manual ? correctSet.has(i) : true;
+
+    return {
+      spokenQuestionId:      q.spokenQuestionId      || '',
+      spokenChildQuestionId: q.spokenChildQuestionId || '',
+      answerType:            q.answerType,
+      categoryType:          e.categoryType,
+      score:                 manual ? (isOk ? 100 : 0) : score,
+      audioPath:             null,
+      studentAnswer:         manual && isOk ? (q.answer || '') : '',
+      questionContent:       q.kind === 'word' ? (q.wordName || '') : (q.title || ''),
+    };
+  });
+
+  return {
+    answers,
+    stats: {
+      total:   entries.length,
+      scored:  entries.length - nJudge,
+      judged:  nJudge,
+      correct: nCorrect,
+      wrong:   nJudge - nCorrect,
+      score,
+      rate:    nJudge > 0 ? (nCorrect / nJudge) : null,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
 
@@ -821,6 +943,9 @@ module.exports = {
   isAnswerTypeSupported,
   isAnswerTypeManualJudge,
   answerTypeName,
-  answerTypeName,
+  summarizeSpokenQuestions,
+  buildBulkSpokenAnswers,
+  clampScore,
+  clampRate,
 };
 
