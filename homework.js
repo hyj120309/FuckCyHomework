@@ -1,0 +1,826 @@
+'use strict';
+
+const api = require('./api');
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+// 科目代码 → 科目名映射（来自 SubjectCodeConstants.java）
+const SUBJECT_NAME_MAP = {
+  '01': '语文', '02': '数学', '03': '英语', '04': '物理',
+  '05': '化学', '06': '生物', '07': '历史', '08': '地理',
+  '09': '政治', '10': '体育', '11': '音乐', '12': '历史',
+  '13': '信息', '14': '通用', '27': '道法',
+};
+
+const URLS = {
+  subjects:       'https://mhw.zhixue.com/hw/answer/homework/subjects',
+  list:           'https://mhw.zhixue.com/hw/answer/homework/list',
+  detail:         'https://mhw.zhixue.com/hw/answer/homework/detail',
+  submit:         'https://mhw.zhixue.com/hw/answer/homework/submit',
+  authority:      'https://mhw.zhixue.com/hw/auth/getHomeworkAuthority',
+  uploadType:     'https://mhw.zhixue.com/homework_middle_service/stuapp/getUploadType',
+  // 语音作业专用接口（逆向自 dex strings）
+  spokenGetHw:    'https://mhw.zhixue.com/hw/spoken/get/homework',
+  spokenWordQ:    'https://mhw.zhixue.com/hw/spoken/list/word/question',
+  spokenEssayQ:   'https://mhw.zhixue.com/hw/spoken/list/essay/question',
+  spokenSubmit:   'https://mhw.zhixue.com/hw/spoken/submit/answer',
+  spokenPreSubmit:'https://mhw.zhixue.com/hw/spoken/pre/submit/answer',
+};
+
+const SUBJECT_COLORS = {
+  '语文':   'red',
+  '数学':   'blue',
+  '英语':   'green',
+  '物理':   'cyan',
+  '化学':   'magenta',
+  '生物':   'yellow',
+  '历史':   'white',
+  '地理':   'gray',
+  '政治':   'white',
+  '体育':   'green',
+  'default':'white',
+};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Build the params object for mhwRequest.
+ * Token is placed in headers by mhwRequest — do NOT include it here.
+ * @param {object} extra  params to pass in the body.params block
+ */
+function buildMhwParams(extra) {
+  return Object.assign({}, extra);
+}
+
+/**
+ * Safely extract the data payload from an API response.
+ *
+ * api.mhwRequest / api.apiGet return a wrapper:
+ *   { success, data: <server JSON>, statusCode, method }
+ *
+ * The server JSON itself may be shaped as:
+ *   { code, data: <payload>, message }   ← mhw
+ *   { result: { data: <payload> } }      ← some endpoints
+ *   <payload> directly
+ */
+function extractData(response) {
+  if (!response) return null;
+
+  // Step 1: unwrap the api.js transport wrapper { success, data, statusCode }
+  const serverJson = (response.data !== undefined && response.success !== undefined)
+    ? response.data
+    : response;
+
+  if (!serverJson) return null;
+
+  // Step 2: unwrap server-level envelope
+  // mhw: { code, data: <payload>, message }
+  if (serverJson.data !== undefined && serverJson.code !== undefined) {
+    return serverJson.data;
+  }
+  // legacy: { result: { data: <payload> } }
+  if (serverJson.result && serverJson.result.data !== undefined) {
+    return serverJson.result.data;
+  }
+  // legacy: { result: <payload> }
+  if (serverJson.result !== undefined) {
+    return serverJson.result;
+  }
+  // no envelope — payload is the server JSON itself
+  return serverJson;
+}
+
+/**
+ * Return true when the top-level response indicates success.
+ */
+function isSuccess(response) {
+  if (!response) return false;
+  // mhw-style errorCode
+  if (response.errorCode !== undefined) return response.errorCode === 0;
+  if (response.result && response.result.errorCode !== undefined)
+    return response.result.errorCode === 0;
+  // mhw string codes
+  if (response.code !== undefined) {
+    if (response.code === '0000' || response.code === '000000') return true;
+    return response.code === 200 || response.code === 0 ||
+           response.code === '200' || response.code === 'success';
+  }
+  if (response.success !== undefined) return !!response.success;
+  return true; // assume success if no error indicator
+}
+
+/**
+ * Normalize a single raw homework object into the canonical shape.
+ */
+function normalizeHomework(hw) {
+  return {
+    id:          hw.stuHwId      || hw.homeworkId  || hw.id    || '',
+    hwId:        hw.hwId         || '',
+    studentId:   hw.studentId    || '',
+    title:       hw.homeworkTitle || hw.title      || hw.name  || '',
+    subject:     hw.subjectName || SUBJECT_NAME_MAP[hw.subjectCode] || SUBJECT_NAME_MAP[hw.subjectId] || hw.subject || '',
+    subjectId:   hw.subjectCode  || hw.subjectId   || '',
+    type:        hw.hwType !== undefined ? hw.hwType : (hw.homeworkType || hw.type || 0),
+    status:      hw.submitStatus !== undefined ? hw.submitStatus : (hw.stuHwStatus || hw.status || 0),
+    deadline:    hw.endTime      || hw.endDateTime || hw.finishTime  || hw.deadline || '',
+    teacherName: hw.teacherName  || hw.teacher     || '',
+    description: hw.homeworkContent || hw.content  || hw.description || '',
+    classId:     hw.classId      || '',
+    attachments: hw.attachList   || hw.attachments || [],
+  };
+}
+
+/**
+ * Normalize a single raw homework into the detail shape (superset of list shape).
+ */
+function normalizeHomeworkDetail(item) {
+  const base = normalizeHomework(item);
+  return Object.assign(base, {
+    sampleAudioUrl: item.sampleAudioUrl || item.audioUrl  || item.sampleAudio || '',
+    requireAudio:   item.requireAudio   || item.needAudio || false,
+    webviewUrl:     item.webviewUrl     || item.h5Url     || item.url         || '',
+    topics:         item.topicList      || item.topics    || [],
+    myAnswer:       item.myAnswer       || item.answerContent || '',
+    myAudioUrl:     item.myAudioUrl     || '',
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/**
+ * Fetch available subjects for the student.
+ * @param {string} token
+ * @param {object} cookies
+ * @returns {Promise<Array<{id: string, name: string}>>}
+ */
+async function getSubjects(token, cookies) {
+  try {
+    const params = buildMhwParams({});
+    const response = await api.mhwRequest(URLS.subjects, token, params, cookies);
+
+    if (isSuccess(response)) {
+      // Confirmed structure: { code: "000000", result: [{code, name, sort}, ...] }
+      // extractData returns serverJson.result when present
+      const data = extractData(response);
+      let list = null;
+
+      if (Array.isArray(data)) {
+        list = data;
+      } else if (data && Array.isArray(data.list)) {
+        list = data.list;
+      } else if (data && Array.isArray(data.subjects)) {
+        list = data.subjects;
+      }
+
+      if (list && list.length > 0) {
+        return list.map((s) => ({
+          id:   s.code       || s.subjectId || s.id   || '',
+          name: s.name       || s.subjectName          || '',
+        }));
+      }
+    }
+  } catch (err) {
+    console.error('[homework] getSubjects failed:', err && err.message);
+  }
+
+  return [];
+}
+
+/**
+ * Fetch the homework list.
+ * @param {string} token
+ * @param {object} cookies
+ * @param {{ subjectId?: string, status?: number, pageIndex?: number, pageSize?: number }} options
+ * @returns {Promise<{ list: Array, page: number, totalPages: number, totalElements: number }>}
+ */
+async function getHomeworkList(token, cookies, options) {
+  options = options || {};
+  // API 接受的分页参数名是 "page"（不是 pageIndex）
+  const page     = options.pageIndex !== undefined ? options.pageIndex :
+                   options.page      !== undefined ? options.page      : 1;
+  const pageSize = options.pageSize  !== undefined ? options.pageSize  : 20;
+
+  // status === -1  → fetch both 0 and 1, merge results
+  // status === undefined/null → default to 0 (pending)
+  // otherwise use the specified status value
+  const statusValues = (options.status === -1)
+    ? [0, 1]
+    : [options.status !== undefined && options.status !== null ? options.status : 0];
+
+  // Extract paged result from raw mhw response
+  function extractPaged(response) {
+    if (!isSuccess(response)) return null;
+    const serverJson = response && response.data;
+    if (!serverJson) return null;
+    const result = serverJson.result;
+    if (!result) return null;
+    const content =
+      (result.content      && Array.isArray(result.content))      ? result.content :
+      (result.homeworkList && Array.isArray(result.homeworkList))  ? result.homeworkList :
+      (result.list         && Array.isArray(result.list))          ? result.list :
+      Array.isArray(result)                                        ? result : [];
+    return {
+      content,
+      page:          result.page       || page,
+      totalPages:    result.totalPages || 1,
+      totalElements: result.totalElements || content.length,
+    };
+  }
+
+  const merged = new Map();
+  let retPage = page;
+  let retTotalPages = 1;
+  let retTotalElements = 0;
+
+  for (const statusVal of statusValues) {
+    try {
+      // 使用 "page" 作为分页参数名（经实测确认）
+      const extra = { page, pageSize, status: statusVal };
+      if (options.subjectId !== undefined && options.subjectId !== null && options.subjectId !== '') {
+        extra.subjectCode = options.subjectId;
+      }
+      const params = buildMhwParams(extra);
+      const response = await api.mhwRequest(URLS.list, token, params, cookies);
+      const paged = extractPaged(response);
+      if (paged && paged.content.length > 0) {
+        paged.content.forEach((hw) => {
+          const norm = normalizeHomework(hw);
+          const key  = norm.id || JSON.stringify(norm);
+          merged.set(key, norm);
+        });
+        retPage          = paged.page;
+        retTotalPages    = Math.max(retTotalPages,    paged.totalPages);
+        retTotalElements = Math.max(retTotalElements, paged.totalElements);
+      }
+    } catch (_) {
+      // continue to next status
+    }
+  }
+
+  return {
+    list:          Array.from(merged.values()),
+    page:          retPage,
+    totalPages:    retTotalPages,
+    totalElements: retTotalElements,
+  };
+}
+
+/**
+ * Fetch detailed information about a single homework.
+ *
+ * The MHW detail endpoint requires { hwId, studentId } — NOT the stuHwId.
+ * Accept either a homework object (from getHomeworks) that carries both
+ * hwId and studentId, or fall back to treating the argument as a bare hwId
+ * string when studentId is provided separately.
+ *
+ * @param {string} token
+ * @param {object} cookies
+ * @param {object|string} hwOrId  - normalized homework object (preferred) or bare hwId string
+ * @param {string}        [studentId] - required when hwOrId is a plain string
+ * @returns {Promise<object|null>}
+ */
+async function getHomeworkDetail(token, cookies, hwOrId, studentId) {
+  try {
+    let hwId, sid;
+
+    if (hwOrId && typeof hwOrId === 'object') {
+      // Preferred: pass the normalized homework object from getHomeworks()
+      hwId = hwOrId.hwId || hwOrId.id || '';
+      sid  = hwOrId.studentId || '';
+    } else {
+      // Legacy: bare string ID — caller must supply studentId
+      hwId = hwOrId || '';
+      sid  = studentId || '';
+    }
+
+    if (!hwId || !sid) {
+      console.error('[homework] getHomeworkDetail: hwId and studentId are required');
+      return null;
+    }
+
+    const params = buildMhwParams({ hwId, studentId: sid });
+    const response = await api.mhwRequest(URLS.detail, token, params, cookies);
+
+    if (isSuccess(response)) {
+      // Confirmed structure: { code: "000000", result: { id, hwId, title, ... } }
+      // extractData returns serverJson.result (the homework detail object directly)
+      const data = extractData(response);
+      let item = null;
+
+      if (data && !Array.isArray(data) && typeof data === 'object') {
+        item = data;
+      } else if (Array.isArray(data) && data.length > 0) {
+        item = data[0];
+      }
+
+      if (item) {
+        return normalizeHomeworkDetail(item);
+      }
+    }
+  } catch (err) {
+    console.error('[homework] getHomeworkDetail failed:', err && err.message);
+  }
+
+  return null;
+}
+
+/**
+ * Submit homework answers.
+ * @param {string} token
+ * @param {object} cookies
+ * @param {object} hw  - normalized homework object (hwId, id=stuHwId, studentId, type, classId)
+ * @param {{ resList?: Array, submitModel?: object, mainQuesList?: Array }} submitData
+ * @returns {Promise<{ success: boolean, message: string }>}
+ */
+async function submitHomework(token, cookies, hw, submitData) {
+  submitData = submitData || {};
+
+  const stuHwResList  = submitData.resList      || [];
+  const stuSubmitModel = submitData.submitModel || {
+    hwId:                    hw.hwId,
+    stuHwId:                 hw.id,
+    isCommit:                true,
+    completedQuestionCount:  0,
+    costTime:                0,
+    practiceTimes:           1,
+    reviseStatus:            0,
+  };
+
+  const params = {
+    hwType:           hw.type,
+    hwId:             hw.hwId,
+    stuHwId:          hw.id,
+    studentId:        hw.studentId,
+    submitType:       (submitData.submitType !== undefined && submitData.submitType !== null) ? submitData.submitType : 1,
+    stuSubmitModel:   JSON.stringify(stuSubmitModel),
+    stuMainQuesList:  JSON.stringify(submitData.mainQuesList || []),
+    stuHwResList:     JSON.stringify(stuHwResList),
+  };
+
+  try {
+    const response = await api.mhwRequest(URLS.submit, token, params, cookies);
+
+    if (isSuccess(response)) {
+      return { success: true, message: '提交成功' };
+    }
+
+    const msg =
+      (response && response.data && response.data.info) ||
+      (response && response.data && response.data.message) ||
+      (response && response.message) ||
+      '提交失败';
+    return { success: false, message: msg };
+  } catch (err) {
+    return { success: false, message: err && err.message ? err.message : '提交失败' };
+  }
+}
+
+/**
+ * Submit a single free-form answer for an H5 homework.
+ *
+ * H5 作业本身通过 WebView 答题，但服务端同样接受普通 submit 接口直接
+ * 提交。这里把用户输入的一段答案字符串打包成一个 type=1（简答/主观题）
+ * 的题目答案提交；答案为空时提交空答案（与普通作业空提交一致）。
+ *
+ * @param {string} token
+ * @param {object} cookies
+ * @param {object} hw          - normalized homework object (hwId, id=stuHwId, studentId, type)
+ * @param {string} [answerText] - 用户输入的答案字符串，可为空
+ * @returns {Promise<{ success: boolean, message: string }>}
+ */
+async function submitH5Answer(token, cookies, hw, answerText) {
+  const text = (answerText || '').trim();
+
+  // 答案字符串非空时，构造一个 type=1 的题目答案
+  let mainQuesList = [];
+  if (text) {
+    mainQuesList = [{
+      stuQuestionId: '',
+      type:          '1',
+      optionList: [{
+        stuAnswer:     text,
+        type:          '1',
+        stuQuestionId: '',
+        isAnswer:      true,
+      }],
+    }];
+  }
+
+  return submitHomework(token, cookies, hw, {
+    mainQuesList,
+    resList: [],
+  });
+}
+
+/**
+ * Fetch homework authority/permission info.
+ * @param {string} token
+ * @param {object} cookies
+ * @returns {Promise<object>}
+ */
+async function getHomeworkAuthority(token, cookies) {
+  try {
+    const params = buildMhwParams({});
+    const response = await api.mhwRequest(URLS.authority, token, params, cookies);
+
+    if (isSuccess(response)) {
+      const data = extractData(response);
+      if (data && typeof data === 'object') {
+        return data;
+      }
+    }
+  } catch (err) {
+    // ignore
+  }
+
+  return {};
+}
+
+// ---------------------------------------------------------------------------
+// Formatting helpers
+// ---------------------------------------------------------------------------
+
+const TYPE_ICONS = {
+  0: '',    // 普通
+  1: '🎤', // 语音朗读
+  2: '📷', // 拍照上传
+  3: '🌐', // WebView
+};
+
+const STATUS_LABELS = {
+  0: '待完成',
+  1: '已提交',
+  2: '已批改',
+};
+
+/**
+ * Format a date/timestamp string into a short YYYY-MM-DD display.
+ * Accepts ISO strings, epoch milliseconds (as string or number), or pre-formatted dates.
+ */
+function formatDeadline(deadline) {
+  if (!deadline) return '';
+  const d = new Date(typeof deadline === 'string' && /^\d+$/.test(deadline)
+    ? parseInt(deadline, 10)
+    : deadline);
+  if (isNaN(d.getTime())) return String(deadline).slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Format an array of normalized homework objects into display strings for TUI list.
+ * Format: "[科目] 标题 [状态] 截止:日期 (类型图标)"
+ * @param {Array} homeworks
+ * @returns {string[]}
+ */
+function formatHomeworkList(homeworks) {
+  if (!Array.isArray(homeworks)) return [];
+
+  return homeworks.map((hw) => {
+    // Subject tag
+    const subject = hw.subject ? `[${hw.subject}]` : '';
+
+    // Title — truncate to 30 chars
+    let title = hw.title || '(无标题)';
+    if (title.length > 30) {
+      title = title.slice(0, 29) + '…';
+    }
+
+    // Status label
+    const statusLabel = STATUS_LABELS[hw.status] !== undefined
+      ? STATUS_LABELS[hw.status]
+      : String(hw.status);
+
+    // Deadline
+    const deadlineStr = hw.deadline ? `截止:${formatDeadline(hw.deadline)}` : '';
+
+    // Type icon
+    const typeIcon = TYPE_ICONS[hw.type] !== undefined ? TYPE_ICONS[hw.type] : '';
+
+    // Assemble — omit empty fragments
+    const parts = [subject, title, `[${statusLabel}]`];
+    if (deadlineStr) parts.push(deadlineStr);
+    if (typeIcon)    parts.push(`(${typeIcon})`);
+
+    return parts.join(' ').trim();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// hwType classification & H5 URL helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Classify a hwType integer into a handling category.
+ * @param {number} hwType
+ * @returns {'h5'|'speech'|'punchcard'|'standard'}
+ */
+function classifyHwType(hwType) {
+  // H5 答题类（需要 WebView，CLI 只能打开浏览器）
+  const H5_TYPES       = [100, 101, 102, 103, 104, 105, 106, 114, 115, 116, 120, 200, 201, 10086];
+  // 语音/听说类（CLI 支持录音上传，或打开 H5）
+  const SPEECH_TYPES   = [6, 17, 110];
+  // 打卡类（CLI 支持上传媒体文件）
+  const PUNCHCARD_TYPES = [13, 107];
+  // 普通答题（老接口）
+  const STANDARD_TYPES = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12];
+
+  if (H5_TYPES.includes(hwType))       return 'h5';
+  if (SPEECH_TYPES.includes(hwType))   return 'speech';
+  if (PUNCHCARD_TYPES.includes(hwType)) return 'punchcard';
+  if (STANDARD_TYPES.includes(hwType)) return 'standard';
+  return 'h5'; // 未知类型默认 H5
+}
+
+/**
+ * Build the H5 WebView URL for a given homework.
+ * @param {object} hw     - normalized homework object
+ * @param {string} token
+ * @returns {string}
+ */
+function buildH5Url(hw, token) {
+  const BASE  = 'https://mhw.zhixue.com/zhixuestudent';
+  const hwType = hw.type;
+  let path;
+
+  if (hwType === 114 || hwType === 115) {
+    // 智作文专属路由
+    path = `/views/index.html#/wisdom-essay-answer?hwId=${hw.hwId}&classId=${hw.classId}&hwType=${hwType}&hwStateCode=${hw.status}&stuHwId=${hw.id}`;
+  } else {
+    // 通用答题卡/语音/打卡
+    path = `/views/exercises-work/exercises-work-home.html#/?hwId=${hw.hwId}&stuHwId=${hw.id}&hwType=${hwType}&studentId=${hw.studentId}&classId=${hw.classId}`;
+  }
+
+  let url = BASE + path;
+  if (token) url += (path.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  return url;
+}
+
+// ---------------------------------------------------------------------------
+// Speech homework
+// ---------------------------------------------------------------------------
+
+// AnswerType 枚举（来自 AnswerType.java 逆向）
+// 朗读/跟读类：客户端可直接提交（无需实际录音评测）
+// manualJudge 类：客户端打印题目，由用户手动判断对/错后提交
+const SPOKEN_ANSWER_TYPE = {
+  1:  { name: '单词跟读',     supported: true,  manualJudge: false },
+  2:  { name: '英译中',       supported: false, manualJudge: true  },
+  3:  { name: '中译英',       supported: false, manualJudge: true  },
+  4:  { name: '听音选词',     supported: false, manualJudge: true  },
+  5:  { name: '单词拼写',     supported: false, manualJudge: true  },
+  6:  { name: '例句跟读',     supported: true,  manualJudge: false },
+  7:  { name: '句子填空',     supported: false, manualJudge: true  },
+  8:  { name: '情景对话',     supported: true,  manualJudge: false },
+  10: { name: '英文全篇朗读', supported: true,  manualJudge: false },
+  11: { name: '英文逐段朗读', supported: true,  manualJudge: false },
+  12: { name: '英文全篇背诵', supported: true,  manualJudge: false },
+  13: { name: '英文逐段背诵', supported: true,  manualJudge: false },
+  15: { name: '生词跟读',     supported: true,  manualJudge: false },
+  16: { name: '全篇朗读',     supported: true,  manualJudge: false },
+  17: { name: '逐段朗读',     supported: true,  manualJudge: false },
+  18: { name: '全篇背诵',     supported: true,  manualJudge: false },
+  19: { name: '逐段背诵',     supported: true,  manualJudge: false },
+};
+
+function isAnswerTypeSupported(answerType) {
+  const t = SPOKEN_ANSWER_TYPE[answerType];
+  return t ? t.supported : false;
+}
+
+function isAnswerTypeManualJudge(answerType) {
+  const t = SPOKEN_ANSWER_TYPE[answerType];
+  return t ? (t.manualJudge === true) : false;
+}
+
+function answerTypeName(answerType) {
+  const t = SPOKEN_ANSWER_TYPE[answerType];
+  return t ? t.name : String(answerType);
+}
+
+/**
+
+ * Fetch the full speech homework detail including all questions.
+ *
+ * Endpoints (reversed from dex strings):
+ *   hw/spoken/get/homework        → SpeechMainModel (hwSpokenCategoryList)
+ *   hw/spoken/list/word/question  → word questions for categoryType=1
+ *   hw/spoken/list/essay/question → essay questions for categoryType=2,3,...
+ *
+ * Params for all three: { hwId, stuHwId, categoryType? }
+ *
+ * @param {string} token
+ * @param {object} cookies
+ * @param {object} hw  - normalized homework object (hwId, id=stuHwId, studentId)
+ * @returns {Promise<{
+ *   hwId, stuHwId, title, isEnglish, isExpired, isAllowMakeup,
+ *   hwSpokenCategoryList: Array<{
+ *     categoryType, categoryTypeName, questionCount, textCount,
+ *     questions: Array   ← flat list of question objects
+ *   }>
+ * }|null>}
+ */
+async function getSpeechHomeworkDetail(token, cookies, hw) {
+  const hwId   = hw.hwId || hw.id || '';
+  const stuHwId = hw.id  || '';
+
+  if (!hwId || !stuHwId) {
+    console.error('[homework] getSpeechHomeworkDetail: hwId/stuHwId required');
+    return null;
+  }
+
+  try {
+    // Step 1: get main model (category list, metadata)
+    const mainRes = await api.mhwRequest(URLS.spokenGetHw, token, { hwId, stuHwId }, cookies);
+    if (!isSuccess(mainRes)) return null;
+    const main = mainRes.data && mainRes.data.result;
+    if (!main) return null;
+
+    const categories = Array.isArray(main.hwSpokenCategoryList) ? main.hwSpokenCategoryList : [];
+
+    // Step 2: for each category fetch its questions
+    const enrichedCats = await Promise.all(categories.map(async (cat) => {
+      const ct = cat.categoryType;
+      // categoryType 1 = word, 2/3/... = essay
+      const url = ct === 1 ? URLS.spokenWordQ : URLS.spokenEssayQ;
+
+      try {
+        const qRes = await api.mhwRequest(url, token, { hwId, stuHwId, categoryType: ct }, cookies);
+        if (!isSuccess(qRes)) return Object.assign({}, cat, { questions: [] });
+
+        const qResult = qRes.data && qRes.data.result;
+        let questions = [];
+
+        if (ct === 1 && qResult && Array.isArray(qResult.wordQuestionTypeList)) {
+          // Flatten: each answerType group → its wordQuestionList
+          for (const typeGroup of qResult.wordQuestionTypeList) {
+            const words = Array.isArray(typeGroup.wordQuestionList) ? typeGroup.wordQuestionList : [];
+          const atName = answerTypeName(typeGroup.answerType);
+          const supported = isAnswerTypeSupported(typeGroup.answerType);
+          const manualJudge = isAnswerTypeManualJudge(typeGroup.answerType);
+            for (const w of words) {
+              questions.push({
+                kind:                 'word',
+                answerType:           typeGroup.answerType,
+                answerTypeName:       atName,
+                supported,
+                manualJudge,
+                spokenQuestionId:     w.spokenQuestionId     || '',
+                spokenChildQuestionId:w.spokenChildQuestionId || '',
+                wordName:             w.wordName             || '',
+                pronunciation:        w.pronunciation        || '',
+                audioUrl:             w.audioUrl             || '',
+                wordInterpretList:    w.wordInterpretList     || [],
+                options:              w.options              || [],
+                answer:               w.answer               || '',
+                submitLimitType:      w.submitLimitType       || 0,
+              });
+            }
+          }
+        } else if (ct !== 1 && qResult && Array.isArray(qResult.essayQuestionTypeList)) {
+          for (const typeGroup of qResult.essayQuestionTypeList) {
+            const essays = Array.isArray(typeGroup.essayQuestionList) ? typeGroup.essayQuestionList : [];
+            const atName = answerTypeName(typeGroup.answerType);
+            const supported = isAnswerTypeSupported(typeGroup.answerType);
+            for (const e of essays) {
+              questions.push({
+                kind:                 'essay',
+                answerType:           typeGroup.answerType,
+                answerTypeName:       atName,
+                supported,
+                spokenQuestionId:     e.spokenQuestionId     || '',
+                spokenChildQuestionId:e.spokenChildQuestionId || '',
+                title:                e.title                || '',
+                audioUrl:             e.audioUrl             || '',
+                essaySections:        e.essaySections         || [],
+                submitLimitType:      e.submitLimitType       || 0,
+              });
+            }
+          }
+        }
+
+        return Object.assign({}, cat, { questions });
+      } catch (_) {
+        return Object.assign({}, cat, { questions: [] });
+      }
+    }));
+
+    return {
+      hwId,
+      stuHwId,
+      title:          main.title          || hw.title || '',
+      isEnglish:      main.isEnglish       || false,
+      isExpired:      main.isExpired        || false,
+      isAllowMakeup:  main.isAllowMakeup    || false,
+      isAllowRecall:  main.isAllowRecall    || false,
+      hwSpokenCategoryList: enrichedCats,
+    };
+  } catch (err) {
+    console.error('[homework] getSpeechHomeworkDetail failed:', err && err.message);
+    return null;
+  }
+}
+
+/**
+ * Submit spoken homework answers via hw/spoken/submit/answer.
+ *
+ * Key finding (reversed from API testing):
+ *   - spokenAnswerList MUST be a JSON array object in params (NOT JSON-stringified)
+ *   - Only supported answerTypes (朗读/跟读 types) should be included
+ *   - Uses mhwRequestRaw to avoid stringify of the array
+ *
+ * @param {string} token
+ * @param {object} cookies
+ * @param {object} hw      - normalized homework object (hwId, id=stuHwId, studentId, type)
+ * @param {Array}  answers - collected from showSpeechHomework:
+ *   [{ spokenQuestionId, spokenChildQuestionId, answerType, categoryType, score, audioPath }]
+ * @returns {Promise<{ success: boolean, message: string }>}
+ */
+async function submitSpokenHomework(token, cookies, hw, answers) {
+  const hwId    = hw.hwId || '';
+  const stuHwId = hw.id   || '';
+
+  // Build spokenAnswerList — array objects, NOT stringified
+  const spokenAnswerList = (answers || [])
+    .filter((a) => isAnswerTypeSupported(a.answerType) || isAnswerTypeManualJudge(a.answerType))
+    .map((a, idx) => ({
+      spokenQuestionId:      a.spokenQuestionId      || '',
+      spokenChildQuestionId: a.spokenChildQuestionId  || '',
+      answerType:            a.answerType             || 0,
+      categoryType:          a.categoryType           || 1,
+      score:                 typeof a.score === 'number' ? a.score : 100,
+      accuracyScore:         0.0,
+      fluencyScore:          0.0,
+      integrityScore:        0.0,
+      standardScore:         0.0,
+      toneScore:             0.0,
+      phoneScore:            0.0,
+      traceId:               '',
+      questionIndex:         idx,
+      questionContent:       a.questionContent        || '',
+    studentAnswer:         a.studentAnswer || '',
+      wordDetailList:        [],
+      attachments: a.audioPath
+        ? [{ path: a.audioPath, extensionName: 'mp3', fileType: 2, sort: 0, sourceType: 1 }]
+        : [],
+    }));
+
+  // params: spokenAnswerList is an array object (critical — not JSON string)
+  const params = {
+    hwId,
+    stuHwId,
+    hwType:          hw.type || 110,
+    studentId:       hw.studentId || '',
+    stuSubmitModel:  JSON.stringify({ stuHwId, submittedDuration: 0 }),
+    stuMainQuesList: '[]',
+    stuHwResList:    '[]',
+    spokenAnswerList,   // array, NOT JSON.stringify(spokenAnswerList)
+  };
+
+  try {
+    const response = await api.mhwRequestRaw(URLS.spokenSubmit, token, params, cookies);
+    if (isSuccess(response)) return { success: true, message: '提交成功' };
+
+    const msg =
+      (response && response.data && response.data.info)    ||
+      (response && response.data && response.data.message) ||
+      (response && response.message)                        ||
+      '提交失败';
+    return { success: false, message: msg };
+  } catch (err) {
+    return { success: false, message: err && err.message ? err.message : '提交失败' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Exports
+// ---------------------------------------------------------------------------
+
+module.exports = {
+  getSubjects,
+  getHomeworkList,
+  getHomeworkDetail,
+  getSpeechHomeworkDetail,
+  submitHomework,
+  submitH5Answer,
+  submitSpokenHomework,
+  getHomeworkAuthority,
+  formatHomeworkList,
+  classifyHwType,
+  buildH5Url,
+  SUBJECT_COLORS,
+  SPOKEN_ANSWER_TYPE,
+  isAnswerTypeSupported,
+  isAnswerTypeManualJudge,
+  answerTypeName,
+  answerTypeName,
+};
+

@@ -1,0 +1,18 @@
+# opencode-autopilot
+HEARTBEAT/
+.opencode/
+
+# dependencies
+node_modules/
+
+# 本地配置（含账号、密码、token 等敏感信息，禁止提交）
+config.json
+
+# 备份文件
+*.bak
+
+# 临时测试脚本
+/find_h5.js
+/test_h5_*.js
+upload_apk*.js
+test_cystorage*.js

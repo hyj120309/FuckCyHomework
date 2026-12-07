@@ -1,0 +1,516 @@
+'use strict';
+
+// ─── Module Requires ─────────────────────────────────────────────────────────
+const fs   = require('fs');
+const path = require('path');
+
+const auth     = require('./auth');
+const api      = require('./api');
+const homework = require('./homework');
+const speech   = require('./speech');
+const ui       = require('./ui');
+
+// ─── Application State ────────────────────────────────────────────────────────
+let state = {
+  token:              '',
+  userId:             '',
+  mhwToken:           '',
+  userInfo:           {},
+  clazzInfo:          {},
+  cookies:            {},
+  currentSubjectId:   null,
+  currentSubjectName: '全部',
+  homeworks:          [],
+  currentHomework:    null,
+  currentPage:        1,
+  totalPages:         1,
+  totalElements:      0,
+  currentStatus:      0,   // 0=待完成, 1=已提交, -1=全部
+};
+
+// ─── UI Initialisation ───────────────────────────────────────────────────────
+ui.init();
+
+// ─── applyAuthState ───────────────────────────────────────────────────────────
+function applyAuthState(result) {
+  state.token      = result.token      || '';
+  state.userId     = result.userId     || '';
+  state.mhwToken   = result.mhwToken   || '';
+  state.userInfo   = result.userInfo   || {};
+  state.clazzInfo  = result.clazzInfo  || {};
+  state.cookies    = result.cookies    || {};
+}
+
+// ─── Startup Flow ─────────────────────────────────────────────────────────────
+(async function startup() {
+  // Initialise pagination/filter state
+  state.currentPage    = 1;
+  state.totalPages     = 1;
+  state.totalElements  = 0;
+  state.currentStatus  = 0;
+
+  const accounts = auth.getAccounts();
+  if (accounts.length > 0) {
+    showAccountSelectScreen(true);
+  } else {
+    showLoginUI();
+  }
+})();
+
+// ─── showMainMenuScreen ───────────────────────────────────────────────────────
+function showMainMenuScreen() {
+  const account = auth.getCurrentAccount() || {};
+  const username = (account.userInfo && account.userInfo.name) || account.username || '学生';
+
+  ui.showMainMenu(username, async function onMenuSelect(index /*, label */) {
+    switch (index) {
+      case 0:
+        await showHomeworkListScreen(null, '全部', 1, state.currentStatus);
+        break;
+      case 1:
+        await showSubjectFilterScreen();
+        break;
+      case 2:
+        await showPersonalInfoScreen();
+        break;
+      case 3:
+        showSettingsScreen();
+        break;
+      case 4:
+        showFileUploadTestScreen();
+        break;
+      case 5:
+        showAccountSelectScreen(false);
+        break;
+      case 6:
+        process.exit(0);
+        break;
+      default:
+        showMainMenuScreen();
+    }
+  });
+}
+
+// ─── showAccountSelectScreen ──────────────────────────────────────────────────
+async function showAccountSelectScreen(isStartup) {
+  const accounts = auth.getAccounts();
+  const current  = auth.getCurrentUsername();
+
+  ui.showAccountSelect(
+    accounts,
+    current,
+    async function onSelect(username) {
+      const loader = ui.showLoading('登录中...');
+      let result = null;
+      let error  = null;
+      try {
+        result = await auth.autoLogin(username);
+      } catch (e) {
+        error = e;
+      }
+      loader.hide();
+
+      if (result && result.token) {
+        applyAuthState(result);
+        ui.showNotification('登录成功！', 'success');
+        showMainMenuScreen();
+      } else {
+        ui.showNotification('登录失败: ' + (error ? error.message : '未知错误'), 'error');
+        showAccountSelectScreen(isStartup);
+      }
+    },
+    function onAddNew() {
+      showLoginUI();
+    },
+    function onBack() {
+      if (isStartup) {
+        process.exit(0);
+      } else {
+        showMainMenuScreen();
+      }
+    }
+  );
+}
+
+// ─── showSubjectFilterScreen ──────────────────────────────────────────────────
+async function showSubjectFilterScreen() {
+  const loader = ui.showLoading('获取科目...');
+  let subjects = [];
+  let error = null;
+  try {
+    subjects = await homework.getSubjects(state.token, state.cookies);
+  } catch (e) {
+    error = e;
+    subjects = [];
+  }
+  loader.hide();
+
+  if (error) {
+    ui.showNotification('获取科目失败: ' + error.message, 'error');
+    showMainMenuScreen();
+    return;
+  }
+
+  ui.showSubjectFilter(
+    subjects,
+    function onSubjectSelect(subjectId, subjectName) {
+      state.currentSubjectId   = subjectId;
+      state.currentSubjectName = subjectName;
+      showHomeworkListScreen(subjectId, subjectName, 1, state.currentStatus);
+    },
+    function onBack() {
+      showMainMenuScreen();
+    }
+  );
+}
+
+// ─── showHomeworkListScreen ───────────────────────────────────────────────────
+async function showHomeworkListScreen(subjectId, subjectName, page, status) {
+  page   = page   !== undefined ? page   : 1;
+  status = status !== undefined ? status : state.currentStatus;
+
+  const loader = ui.showLoading('加载作业中...');
+  const opts = {
+    pageIndex: page,
+    pageSize:  20,
+    status:    status,
+  };
+  if (subjectId) opts.subjectId = subjectId;
+
+  let result = null;
+  let error  = null;
+  try {
+    result = await homework.getHomeworkList(state.token, state.cookies, opts);
+  } catch (e) {
+    error  = e;
+    result = { list: [], page: 1, totalPages: 1, totalElements: 0 };
+  }
+  loader.hide();
+
+  state.homeworks      = (result && result.list)          || [];
+  state.currentPage    = (result && result.page)          || page;
+  state.totalPages     = (result && result.totalPages)    || 1;
+  state.totalElements  = (result && result.totalElements) || 0;
+  state.currentStatus  = status;
+
+  if (error) {
+    ui.showNotification('获取作业失败: ' + error.message, 'error');
+  } else if (state.homeworks.length === 0) {
+    ui.showNotification('暂无作业', 'info');
+  }
+
+  const paginationInfo = {
+    page:       state.currentPage,
+    totalPages: state.totalPages,
+    total:      state.totalElements,
+  };
+
+  ui.showHomeworkList(
+    state.homeworks,
+    paginationInfo,
+    async function onSelect(hw) {
+      await showHomeworkDetailScreen(hw);
+    },
+    function onNextPage() {
+      if (state.currentPage < state.totalPages) {
+        showHomeworkListScreen(subjectId, subjectName, state.currentPage + 1, status);
+      }
+    },
+    function onPrevPage() {
+      if (state.currentPage > 1) {
+        showHomeworkListScreen(subjectId, subjectName, state.currentPage - 1, status);
+      }
+    },
+    function onFilter() {
+      showSubjectFilterScreen();
+    },
+    function onStatusFilter(newStatus) {
+      showHomeworkListScreen(subjectId, subjectName, 1, newStatus);
+    },
+    function onBack() {
+      showMainMenuScreen();
+    }
+  );
+}
+
+// ─── showHomeworkDetailScreen ─────────────────────────────────────────────────
+async function showHomeworkDetailScreen(hwItem) {
+  const loader = ui.showLoading('加载作业详情...');
+  let hw = null;
+  try {
+    hw = await homework.getHomeworkDetail(state.token, state.cookies, hwItem);
+  } catch (_) {
+    hw = null;
+  }
+  loader.hide();
+
+  if (!hw) {
+    ui.showNotification('获取作业详情失败', 'error');
+    showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+    return;
+  }
+
+  state.currentHomework = hw;
+
+  // Build action list based on homework category
+  const hwCategory = homework.classifyHwType(hw.type);
+  let actions;
+  switch (hwCategory) {
+    case 'h5':
+      actions = ['提交答案', '在浏览器打开', '返回'];
+      break;
+    case 'speech':
+      actions = ['完成语音作业', '在浏览器打开', '返回'];
+      break;
+    case 'punchcard':
+      actions = ['在浏览器打开', '上传打卡文件', '返回'];
+      break;
+    case 'paper':
+      actions = ['在浏览器打开', '返回'];
+      break;
+    case 'standard':
+    default:
+      actions = ['在浏览器打开', '返回'];
+      break;
+  }
+
+  ui.showHomeworkDetail(
+    hw,
+    actions,
+    async function onAction(action) {
+      await handleHomeworkAction(action, hw);
+    },
+    function onBack() {
+      showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+    }
+  );
+}
+
+// ─── handleHomeworkAction ─────────────────────────────────────────────────────
+async function handleHomeworkAction(action, hw) {
+  switch (action) {
+
+    case '返回':
+      showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+      break;
+
+    case '在浏览器打开': {
+      const url = homework.buildH5Url(hw, state.token);
+      const content = [
+        '作业标题: ' + hw.title,
+        '',
+        '作业 URL:',
+        url,
+        '',
+        '（用鼠标选中上方链接，复制后粘贴到浏览器地址栏）',
+      ].join('\n');
+      ui.showRawText('在浏览器中打开', content, () => showHomeworkDetailScreen(hw));
+      break;
+    }
+
+    case '提交答案': {
+      ui.showInputPopup(
+        '提交答案',
+        '输入答案内容（留空则提交空答案）:',
+        async function(answerText) {
+          const submitLoader = ui.showLoading('提交答案...');
+          let result = null;
+          try {
+            result = await homework.submitH5Answer(state.token, state.cookies, hw, answerText || '');
+          } catch (_) {}
+          submitLoader.hide();
+
+          if (result && result.success) {
+            ui.showNotification('提交成功！', 'success');
+            showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+          } else {
+            ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
+            showHomeworkDetailScreen(hw);
+          }
+        },
+        function onCancel() {
+          showHomeworkDetailScreen(hw);
+        }
+      );
+      break;
+    }
+
+    case '完成语音作业': {
+      // 1. 获取语音作业题目
+      const speechLoader = ui.showLoading('获取语音作业题目...');
+      let speechDetail = null;
+      try {
+        speechDetail = await homework.getSpeechHomeworkDetail(state.token, state.cookies, hw);
+      } catch (_) {}
+      speechLoader.hide();
+
+      if (!speechDetail) {
+        ui.showNotification('获取语音作业题目失败', 'error');
+        showHomeworkDetailScreen(hw);
+        return;
+      }
+
+      // 2. TUI 逐题收集分数 + 录音路径
+      ui.showSpeechHomework(
+        speechDetail,
+        async function onSubmit(answers) {
+          // 3. 提交
+          const submitLoader = ui.showLoading('提交语音作业...');
+          let result = null;
+          try {
+            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers);
+          } catch (_) {}
+          submitLoader.hide();
+
+          if (result && result.success) {
+            ui.showNotification('提交成功！', 'success');
+            showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+          } else {
+            ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
+            showHomeworkDetailScreen(hw);
+          }
+        },
+        function onCancel() {
+          showHomeworkDetailScreen(hw);
+        }
+      );
+      break;
+    }
+
+    case '上传打卡文件': {
+      ui.showInputPopup(
+        '上传打卡文件',
+        '输入本地文件路径（mp3/jpg/png）:',
+        async function(filePath) {
+          filePath = (filePath || '').trim();
+          if (!filePath) { ui.showNotification('未输入路径', 'error'); return; }
+
+          if (!fs.existsSync(filePath)) {
+            ui.showNotification('文件不存在: ' + filePath, 'error');
+            return;
+          }
+
+          const ext         = path.extname(filePath).toLowerCase().slice(1);
+          const isAudio     = ['mp3', 'wav', 'aac', 'm4a', 'ogg'].includes(ext);
+          const isImage     = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].includes(ext);
+          const resourceType = isAudio ? 2 : (isImage ? 1 : 3);
+
+          const uploadLoader = ui.showLoading('上传文件中...');
+          let uploadedUrl = null;
+          try {
+            uploadedUrl = await speech.uploadAudioFile(state.token, state.cookies, filePath, hw.hwId);
+          } catch (_) {}
+          uploadLoader.hide();
+
+          if (!uploadedUrl) {
+            ui.showNotification('上传失败', 'error');
+            return;
+          }
+
+          const submitLoader = ui.showLoading('提交打卡中...');
+          const resList = [{
+            resourceId:       '',
+            resourceName:     path.basename(filePath),
+            resourcePath:     uploadedUrl,
+            resExtensionName: ext,
+            resourceType,
+            sortOrder:        0,
+            totalTime:        0,
+            questionId:       '',
+          }];
+          let result = null;
+          try { result = await homework.submitHomework(state.token, state.cookies, hw, { resList }); } catch (_) {}
+          submitLoader.hide();
+
+          if (result && result.success) {
+            ui.showNotification('打卡提交成功！', 'success');
+            showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+          } else {
+            ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
+          }
+        },
+        () => showHomeworkDetailScreen(hw)
+      );
+      break;
+    }
+
+    default:
+      showHomeworkDetailScreen(hw);
+      break;
+  }
+}
+
+// ─── showPersonalInfoScreen ───────────────────────────────────────────────────
+async function showPersonalInfoScreen() {
+  const cfg = auth.getCurrentAccount() || {};
+  const ui_info = cfg.userInfo || {};
+  const cl_info = cfg.clazzInfo || {};
+  const school = ui_info.school || {};
+
+  const info = {
+    '姓名': ui_info.name || '-',
+    '学号': ui_info.studentNo || ui_info.code || '-',
+    '登录账号': ui_info.loginName || cfg.username || '-',
+    '学校': school.schoolName || '-',
+    '班级': cl_info.name || '-',
+    '年级': cl_info.gradeCode ? (cl_info.phaseName || '') + cl_info.gradeCode + '年级' : '-',
+    '性别': ui_info.gender === '1' ? '男' : (ui_info.gender === '2' ? '女' : '-'),
+    '账号ID': cfg.userId || '-',
+  };
+
+  ui.showPersonalInfo(info, function onBack() {
+    showMainMenuScreen();
+  });
+}
+
+// ─── showSettingsScreen ───────────────────────────────────────────────────────
+function showSettingsScreen() {
+  const account = auth.getCurrentAccount() || {};
+
+  ui.showSettings(
+    account,
+    async function onSave(newConfig) {
+      const username = (newConfig.username || account.username || '').trim();
+      const password = newConfig.password || account.password || '';
+      if (!username) {
+        ui.showNotification('用户名不能为空', 'error');
+        showMainMenuScreen();
+        return;
+      }
+      auth.addOrUpdateAccount(Object.assign({}, account, { username, password }));
+      ui.showNotification('设置已保存', 'success');
+      showMainMenuScreen();
+    },
+    function onBack() {
+      showMainMenuScreen();
+    }
+  );
+}
+
+// ─── showFileUploadTestScreen ──────────────────────────────────────────
+function showFileUploadTestScreen() {
+  ui.showFileUploadTest(state.token, state.cookies, function onBack() {
+    showMainMenuScreen();
+  });
+}
+
+
+// ─── showLoginUI ──────────────────────────────────────────────────────────────
+function showLoginUI() {
+  ui.showLoginScreen(async function onLogin(username, password, showError) {
+    try {
+      const result = await auth.login(username, password);
+      if (result && result.token) {
+        applyAuthState(result);
+        ui.showNotification('登录成功！', 'success');
+        showMainMenuScreen();
+      } else {
+        if (showError) showError('登录失败，请检查用户名和密码');
+        else ui.showNotification('登录失败，请检查用户名和密码', 'error');
+      }
+    } catch (e) {
+      if (showError) showError('登录错误: ' + e.message);
+      else ui.showNotification('登录错误: ' + e.message, 'error');
+    }
+  });
+}
