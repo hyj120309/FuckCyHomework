@@ -42,7 +42,7 @@ function applyAuthState(result) {
 }
 
 // ─── Startup Flow ─────────────────────────────────────────────────────────────
-(async function startup() {
+function startup() {
   // Initialise pagination/filter state
   state.currentPage    = 1;
   state.totalPages     = 1;
@@ -55,7 +55,152 @@ function applyAuthState(result) {
   } else {
     showLoginUI();
   }
-})();
+}
+
+// 作为脚本运行时自动启动；被 require 时只导出函数（便于测试）
+if (require.main === module) {
+  startup();
+}
+
+module.exports = {
+  startup,
+  showBatchSpeechScreen,
+  runBatchSubmit,
+};
+
+// ─── showBatchSpeechScreen ────────────────────────────────────────────────────
+// 批量提交（仅新语音 hwType=110）：
+//   1. 自动翻页拉取全部作业
+//   2. 筛出 110 → 勾选确认
+//   3. 一次输入分数/正确率
+//   4. 逐份提交 + 实时进度
+async function showBatchSpeechScreen() {
+  const loader = ui.showLoading('获取全部作业...');
+  let all = [];
+  let fetchError = null;
+  try {
+    const res = await homework.getAllHomeworks(state.token, state.cookies, {
+      status:  -1,      // 待完成 + 已提交，由用户自己决定要不要重提
+      pageSize: 20,
+    });
+    all = (res && res.list) || [];
+  } catch (e) {
+    fetchError = e;
+  }
+  loader.hide();
+
+  if (fetchError) {
+    ui.showNotification('获取作业失败: ' + fetchError.message, 'error');
+    showMainMenuScreen();
+    return;
+  }
+
+  // 仅新语音
+  const speechList = all.filter(function (hw) {
+    return Number(hw.type) === 110;
+  });
+
+  if (speechList.length === 0) {
+    ui.showNotification('没有找到新语音作业', 'info');
+    showMainMenuScreen();
+    return;
+  }
+
+  ui.showBatchSpeechSelect(
+    speechList,
+    async function onConfirm(picked) {
+      // 一次输入分数 + 正确率（题目数未知，用 batchCount 模式）
+      ui.showSpokenBulkInput(
+        {
+          title:      picked.length + ' 份新语音作业',
+          batchCount: picked.length,
+        },
+        async function onParams(vals) {
+          await runBatchSubmit(picked, vals);
+        },
+        function onCancel() {
+          showMainMenuScreen();
+        }
+      );
+    },
+    function onCancel() {
+      showMainMenuScreen();
+    }
+  );
+}
+
+// ─── runBatchSubmit ───────────────────────────────────────────────────────────
+async function runBatchSubmit(list, vals) {
+  const total = list.length;
+  const progress = ui.showBatchProgress(total);
+
+  const results = [];
+  let ok = 0;
+  let fail = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const hw = list[i];
+
+    progress.update({
+      done: i,
+      ok: ok,
+      fail: fail,
+      current: hw.title || ('作业 ' + (i + 1)),
+      note: '第 ' + (i + 1) + ' / ' + total + ' 份',
+    });
+
+    // 让 blessed 有机会把这一帧刷出去
+    await new Promise(function (r) { setImmediate(r); });
+
+    let message = '';
+    let success = false;
+
+    try {
+      // 1. 拉题目
+      const detail = await homework.getSpeechHomeworkDetail(state.token, state.cookies, hw);
+      if (!detail) {
+        message = '获取题目失败';
+      } else {
+        // 2. 生成答案
+        const built = homework.buildBulkSpokenAnswers(detail, {
+          score:        vals.score,
+          accuracyRate: vals.accuracyRate,
+        });
+
+        if (!built.answers || built.answers.length === 0) {
+          message = '没有可提交的题目';
+        } else {
+          // 3. 提交
+          const r = await homework.submitSpokenHomework(state.token, state.cookies, hw, built.answers);
+          success = !!(r && r.success);
+          message = success ? ('共 ' + built.answers.length + ' 题') : ((r && r.message) || '提交失败');
+        }
+      }
+    } catch (e) {
+      message = (e && e.message) || '异常';
+    }
+
+    results.push({
+      title:   hw.title || ('作业 ' + (i + 1)),
+      ok:      success,
+      message: message,
+    });
+    if (success) ok++; else fail++;
+
+    progress.update({
+      done: i + 1,
+      ok: ok,
+      fail: fail,
+      current: hw.title || ('作业 ' + (i + 1)),
+      note: success ? ('✓ ' + message) : ('✗ ' + message),
+    });
+    await new Promise(function (r) { setImmediate(r); });
+  }
+
+  ui.showBatchResult(results, function () {
+    showMainMenuScreen();
+  });
+}
 
 // ─── showMainMenuScreen ───────────────────────────────────────────────────────
 function showMainMenuScreen() {
@@ -71,18 +216,21 @@ function showMainMenuScreen() {
         await showSubjectFilterScreen();
         break;
       case 2:
-        await showPersonalInfoScreen();
+        await showBatchSpeechScreen();
         break;
       case 3:
-        showSettingsScreen();
+        await showPersonalInfoScreen();
         break;
       case 4:
-        showFileUploadTestScreen();
+        showSettingsScreen();
         break;
       case 5:
-        showAccountSelectScreen(false);
+        showFileUploadTestScreen();
         break;
       case 6:
+        showAccountSelectScreen(false);
+        break;
+      case 7:
         process.exit(0);
         break;
       default:

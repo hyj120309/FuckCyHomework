@@ -13,6 +13,9 @@ function init() {
   screen = blessed.screen({
     smartCSR: true,
     fullUnicode: true,
+    // 有些终端的 terminfo 缺 U8 能力位（如 Alpine 精简 terminfo），
+    // 会让 blessed 把所有中文替换成 '?'。这里强制按 UTF-8 输出。
+    forceUnicode: true,
     title: '智学网学生端',
     dockBorders: true,
   });
@@ -278,6 +281,7 @@ function showMainMenu(username, onSelect) {
   const menuItems = [
     '📚 查看所有作业',
     '🔍 按科目筛选作业',
+    '⚡ 批量提交（新语音）',
     '👤 个人信息',
     '⚙️  账号设置',
     '📤 文件上传测试',
@@ -1809,9 +1813,11 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   const scored  = info.scored  || 0;
   const judged  = info.judged  || 0;
   const skipped = info.skipped || 0;
+  const batchCount = info.batchCount || 0;      // >0 = 批量模式（题目数未知）
+  const isBatch    = batchCount > 0;
 
   const W = 64;
-  const HAS_JUDGE = judged > 0;
+  const HAS_JUDGE = isBatch || judged > 0;
 
   // 输入状态：field = 'score' | 'rate'
   let field      = 'score';
@@ -1819,12 +1825,14 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   let rateBuf    = '';
   let hintMsg    = '';
   let hintKind   = 'error';   // 'error' | 'warn'
-  let lastEnterAt = 0;
+  // 初始化为当前时间：从上一页按 Enter 进入本页时，同一个 \r 会被
+  // blessed 派发两次（enter + return），第二次会漏进来，这里直接挡掉
+  let lastEnterAt = Date.now();
   let confirming  = false;
 
   blessed.box({
     parent: screen, top: 0, left: 0, width: '100%', height: 1,
-    content: '  一键提交 · ' + (info.title || '语音作业'),
+    content: (isBatch ? '  批量提交 · ' : '  一键提交 · ') + (info.title || '语音作业'),
     style: { fg: 'black', bg: 'cyan', bold: true },
   });
 
@@ -1833,20 +1841,28 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     top: 'center', left: 'center',
     width: W, height: 18,
     border: { type: 'line' },
-    label: ' 一键提交 ',
+    label: isBatch ? ' 批量提交 ' : ' 一键提交 ',
     tags: true,
     style: { border: { fg: 'yellow' } },
   });
 
-  const summaryLines = [
-    '{bold}自动作答 {/bold}' + (scored + judged) + ' 题：',
-    '  {green-fg}●{/green-fg} 计分/朗读题  {bold}' + scored + '{/bold} 题  →  统一填入分数',
-    '  {yellow-fg}●{/yellow-fg} 判对错题    {bold}' + judged + '{/bold} 题  →  按正确率自动判对/错',
-    skipped > 0 ? '  {red-fg}●{/red-fg} 不支持题    ' + skipped + ' 题  →  跳过' : '',
-  ].filter(Boolean).join('\n');
+  const summaryLines = isBatch
+    ? [
+        '{bold}将对 {/bold}{bold}{green-fg}' + batchCount + '{/green-fg}{/bold}{bold} 份新语音作业自动提交{/bold}',
+        '  {green-fg}●{/green-fg} 每份的计分/朗读题  →  统一填入分数',
+        '  {yellow-fg}●{/yellow-fg} 每份的判对错题    →  按正确率自动判对/错',
+        '',
+        '{gray-fg}  两份作业的题目构成可能不同，同一组参数逐份套用{/gray-fg}',
+      ].join('\n')
+    : [
+        '{bold}自动作答 {/bold}' + (scored + judged) + ' 题：',
+        '  {green-fg}●{/green-fg} 计分/朗读题  {bold}' + scored + '{/bold} 题  →  统一填入分数',
+        '  {yellow-fg}●{/yellow-fg} 判对错题    {bold}' + judged + '{/bold} 题  →  按正确率自动判对/错',
+        skipped > 0 ? '  {red-fg}●{/red-fg} 不支持题    ' + skipped + ' 题  →  跳过' : '',
+      ].filter(Boolean).join('\n');
 
   blessed.box({
-    parent: wrap, top: 1, left: 2, width: W - 6, height: 4,
+    parent: wrap, top: 1, left: 2, width: W - 6, height: isBatch ? 5 : 4,
     content: summaryLines, tags: true,
     style: { fg: 'white' },
   });
@@ -1876,7 +1892,9 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   });
   blessed.box({
     parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-    content: '  分数不做范围校验，超出 0-100 会先向你确认',
+    content: isBatch
+      ? '  分数不做范围校验，超出 0-100 会先向你确认；提交过程中请勿关闭'
+      : '  分数不做范围校验，超出 0-100 会先向你确认',
     style: { fg: 'black', bg: 'blue' },
   });
 
@@ -1944,6 +1962,16 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     const s = scoreNum();
     const r = rateVal();
     const parts = [];
+    if (isBatch) {
+      const sc = s === null ? 100 : s;
+      parts.push('{bold}' + batchCount + '{/bold} 份 → 每份计分题 ' + sc + ' 分' +
+        (sc < 0 || sc > 100 ? ' {yellow-fg}(越界){/yellow-fg}' : ''));
+      const rate = r === null ? 1 : r;
+      parts.push('判对率 {green-fg}' + Math.round(rate * 100) + '%{/green-fg}');
+      preview.setContent('  {bold}预览:{/bold} ' + parts.join('   '));
+      screen.render();
+      return;
+    }
     if (scored > 0) {
       parts.push(scored + ' 题 → ' + (s === null ? 100 : s) + ' 分' +
         (s !== null && (s < 0 || s > 100) ? ' {yellow-fg}(越界){/yellow-fg}' : ''));
@@ -2074,6 +2102,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
       score:          s === null ? 100 : s,
       accuracyRate:   (HAS_JUDGE && rateVal() !== null) ? rateVal() : 1,
       scoreOutOfRange: (s !== null && (s < 0 || s > 100)),
+      batch:           isBatch,
     };
     if (onConfirm) onConfirm(out);
   }
@@ -2190,6 +2219,296 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
 }
 
 // ─────────────────────────────────────────────
+// showBatchSpeechSelect
+// ─────────────────────────────────────────────
+
+/**
+ * 批量提交 · 作业勾选页
+ *
+ * 列出所有「新语音」(hwType=110) 作业，默认全选，空格可取消单项。
+ *
+ * @param {Array}    items    - 作业对象数组
+ * @param {function} onConfirm(selectedItems)
+ * @param {function} onCancel
+ */
+function showBatchSpeechSelect(items, onConfirm, onCancel) {
+  clearScreen();
+  items = items || [];
+
+  const selected = items.map(function () { return true; });
+
+  blessed.box({
+    parent: screen, top: 0, left: 0, width: '100%', height: 1,
+    content: '  批量提交 · 新语音作业',
+    style: { fg: 'black', bg: 'cyan', bold: true },
+  });
+
+  const infoBar = blessed.box({
+    parent: screen, top: 1, left: 0, width: '100%', height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+
+  const list = blessed.list({
+    parent: screen,
+    top: 3, left: 1,
+    width: '100%-2', height: '100%-6',
+    border: { type: 'line' },
+    label: ' 选择要提交的作业 ',
+    keys: true, vi: false, mouse: true,
+    items: [],
+    style: {
+      border: { fg: 'cyan' },
+      selected: { fg: 'black', bg: 'cyan', bold: true },
+      item: { fg: 'white' },
+    },
+  });
+
+  blessed.box({
+    parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
+    content: '  ↑↓ 移动   空格 勾选/取消   A 全选   N 全不选   Enter 开始批量提交   ESC 返回',
+    style: { fg: 'black', bg: 'blue' },
+  });
+
+  function selectedCount() {
+    return selected.filter(Boolean).length;
+  }
+
+  function refresh() {
+    const rows = items.map(function (hw, i) {
+      // 注意：blessed 的 list item 不解析 tags，这里用纯文本符号
+      const mark = selected[i] ? '[✓]' : '[ ]';
+      const title = padEnd(hw.title || '(无标题)', 34);
+      const subj  = padEnd(hw.subject || '', 8);
+      const dl    = (hw.deadline || '').replace('T', ' ').slice(0, 16);
+      return mark + ' ' + title + ' | ' + subj + ' | ' + dl;
+    });
+    const cur = list.selected || 0;
+    list.setItems(rows);
+    if (rows.length) list.select(Math.min(cur, rows.length - 1));
+
+    infoBar.setContent(
+      '  共 {bold}' + items.length + '{/bold} 份新语音作业，已选 ' +
+      '{bold}{green-fg}' + selectedCount() + '{/green-fg}{/bold} 份'
+    );
+    screen.render();
+  }
+
+  const handlers = {};
+
+  handlers.space = function () {
+    const i = list.selected;
+    if (i === undefined || i === null || i < 0 || i >= items.length) return;
+    selected[i] = !selected[i];
+    refresh();
+  };
+  handlers.all = function () {
+    selected.fill(true);
+    refresh();
+  };
+  handlers.none = function () {
+    selected.fill(false);
+    refresh();
+  };
+  handlers.enter = function () {
+    const picked = items.filter(function (_, i) { return selected[i]; });
+    if (picked.length === 0) {
+      showNotification('请至少选择一份作业', 'error');
+      return;
+    }
+    cleanup();
+    if (onConfirm) onConfirm(picked);
+  };
+  handlers.escape = function () {
+    cleanup();
+    if (onCancel) onCancel();
+  };
+
+  function cleanup() {
+    list.unkey(['space'], handlers.space);
+    list.unkey(['a'], handlers.all);
+    list.unkey(['n'], handlers.none);
+    list.unkey(['enter'], handlers.enter);
+    screen.unkey(['escape'], handlers.escape);
+  }
+
+  list.key(['space'], handlers.space);
+  list.key(['a'], handlers.all);
+  list.key(['n'], handlers.none);
+  list.key(['enter'], handlers.enter);
+  screen.key(['escape'], handlers.escape);
+
+  refresh();
+  list.focus();
+  screen.render();
+}
+
+// ─────────────────────────────────────────────
+// showBatchProgress
+// ─────────────────────────────────────────────
+
+/**
+ * 批量提交 · 进度页
+ *
+ * 显示总数 / 已完成 / 剩余 / 当前作业标题，以及一条字符进度条。
+ *
+ * @param {number} total
+ * @returns {{update:function, finish:function}}
+ */
+function showBatchProgress(total) {
+  clearScreen();
+  total = total || 0;
+
+  blessed.box({
+    parent: screen, top: 0, left: 0, width: '100%', height: 1,
+    content: '  批量提交 · 进行中',
+    style: { fg: 'black', bg: 'green', bold: true },
+  });
+
+  const box = blessed.box({
+    parent: screen,
+    top: 'center', left: 'center',
+    width: 72, height: 11,
+    border: { type: 'line' },
+    label: ' 提交进度 ',
+    tags: true,
+    style: { border: { fg: 'green' } },
+  });
+
+  const barLine = blessed.box({
+    parent: box, top: 1, left: 2, width: 68, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+
+  const countLine = blessed.box({
+    parent: box, top: 3, left: 2, width: 68, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+
+  const curLine = blessed.box({
+    parent: box, top: 5, left: 2, width: 68, height: 1,
+    content: '', tags: true, style: { fg: 'cyan' },
+  });
+
+  const subLine = blessed.box({
+    parent: box, top: 7, left: 2, width: 68, height: 1,
+    content: '', tags: true, style: { fg: 'gray' },
+  });
+
+  blessed.box({
+    parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
+    content: '  请勿关闭，正在自动逐份提交…',
+    style: { fg: 'black', bg: 'blue' },
+  });
+
+  const BAR_W = 56;
+
+  function drawBar(done, tot) {
+    const ratio = tot > 0 ? done / tot : 0;
+    const filled = Math.min(BAR_W, Math.round(BAR_W * ratio));
+    const empty  = BAR_W - filled;
+    const pct    = Math.round(ratio * 100);
+    return '{green-fg}' + '█'.repeat(filled) + '{/green-fg}' +
+           '{gray-fg}' + '░'.repeat(empty) + '{/gray-fg}' + ' ' + pct + '%';
+  }
+
+  function render(state) {
+    const done   = state.done   || 0;
+    const ok     = state.ok     || 0;
+    const fail   = state.fail   || 0;
+    const remain = Math.max(0, total - done);
+
+    barLine.setContent(drawBar(done, total));
+    countLine.setContent(
+      '  总数 {bold}' + total + '{/bold}   ' +
+      '已完成 {bold}{green-fg}' + done + '{/green-fg}{/bold}   ' +
+      '剩余 {bold}{yellow-fg}' + remain + '{/yellow-fg}{/bold}   ' +
+      '成功 {green-fg}' + ok + '{/green-fg} / 失败 {red-fg}' + fail + '{/red-fg}'
+    );
+    curLine.setContent(
+      state.current
+        ? '  正在提交: {bold}' + truncate(state.current, 50) + '{/bold}'
+        : (done >= total ? '  全部处理完毕' : '  准备中…')
+    );
+    subLine.setContent(state.note ? '  ' + truncate(state.note, 60) : '');
+    screen.render();
+  }
+
+  function truncate(s, n) {
+    s = String(s || '');
+    return s.length > n ? s.slice(0, n - 1) + '…' : s;
+  }
+
+  render({ done: 0, ok: 0, fail: 0, current: '' });
+
+  return {
+    update: function (state) { render(state || {}); },
+    finish: function () { /* 保持画面，由结果页接管 */ },
+  };
+}
+
+// ─────────────────────────────────────────────
+// showBatchResult
+// ─────────────────────────────────────────────
+
+/**
+ * 批量提交 · 结果页
+ *
+ * @param {Array}    results  - [{ title, ok, message }]
+ * @param {function} onClose
+ */
+function showBatchResult(results, onClose) {
+  clearScreen();
+  results = results || [];
+
+  const okCount   = results.filter(function (r) { return r.ok; }).length;
+  const failCount = results.length - okCount;
+
+  blessed.box({
+    parent: screen, top: 0, left: 0, width: '100%', height: 1,
+    content: '  批量提交 · 结果',
+    style: { fg: 'black', bg: okCount === results.length ? 'green' : 'yellow', bold: true },
+  });
+
+  const lines = [];
+  lines.push('{bold}总计:{/bold} ' + results.length + ' 份    ' +
+    '{green-fg}成功 ' + okCount + '{/green-fg}    ' +
+    '{red-fg}失败 ' + failCount + '{/red-fg}');
+  lines.push('');
+  results.forEach(function (r, i) {
+    const mark = r.ok ? '{green-fg}✓{/green-fg}' : '{red-fg}✗{/red-fg}';
+    lines.push('  ' + mark + ' ' + (i + 1) + '. ' + (r.title || '(无标题)') +
+      (r.ok ? '' : '   {red-fg}' + (r.message || '提交失败') + '{/red-fg}'));
+  });
+
+  const box = blessed.box({
+    parent: screen,
+    top: 2, left: 1, width: '100%-2', height: '100%-6',
+    border: { type: 'line' },
+    label: ' 提交结果 ',
+    scrollable: true, alwaysScroll: true,
+    keys: true, vi: false, mouse: true,
+    tags: true,
+    content: lines.join('\n'),
+    style: { border: { fg: 'cyan' }, fg: 'white' },
+  });
+
+  blessed.box({
+    parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
+    content: '  Enter 返回主菜单   ↑↓ 滚动',
+    style: { fg: 'black', bg: 'blue' },
+  });
+
+  function enterHandler() {
+    screen.unkey(['enter'], enterHandler);
+    if (onClose) onClose();
+  }
+  screen.key(['enter'], enterHandler);
+
+  box.focus();
+  screen.render();
+}
+
+// ─────────────────────────────────────────────
 // showFileUploadTest
 // ─────────────────────────────────────────────
 
@@ -2299,5 +2618,8 @@ module.exports = {
   showSpeechHomework,
   showSpokenBulkInput,
   showSpeechBulkSubmit,
+  showBatchSpeechSelect,
+  showBatchProgress,
+  showBatchResult,
   showFileUploadTest,
 };

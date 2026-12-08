@@ -564,6 +564,65 @@ function buildH5Url(hw, token) {
   return url;
 }
 
+/**
+ * Fetch every homework across all pages (auto-paginate).
+ *
+ * @param {string} token
+ * @param {object} cookies
+ * @param {object} [options]
+ * @param {number} [options.status=0]  -1 = 待完成+已提交
+ * @param {number} [options.pageSize=20]
+ * @param {string} [options.subjectId]
+ * @param {number} [options.maxPages=60] 安全上限，防止死循环
+ * @returns {Promise<{list:Array, pages:number, totalElements:number}>}
+ */
+async function getAllHomeworks(token, cookies, options) {
+  options = options || {};
+  const pageSize = options.pageSize || 20;
+  const status   = options.status !== undefined ? options.status : 0;
+  const maxPages = options.maxPages || 60;
+
+  const merged = new Map();
+  let page = 1;
+  let totalPages = 1;
+  let totalElements = 0;
+  let pagesFetched = 0;
+
+  while (page <= totalPages && page <= maxPages) {
+    let res = null;
+    try {
+      res = await getHomeworkList(token, cookies, {
+        pageIndex: page,
+        pageSize,
+        status,
+        subjectId: options.subjectId,
+      });
+    } catch (_) {
+      res = null;
+    }
+    if (!res) break;
+
+    pagesFetched++;
+    const list = res.list || [];
+    for (const hw of list) {
+      const key = hw.id || hw.hwId || JSON.stringify(hw);
+      if (!merged.has(key)) merged.set(key, hw);
+    }
+
+    totalPages    = res.totalPages    || 1;
+    totalElements = res.totalElements || merged.size;
+
+    if (list.length === 0) break;
+    page++;
+  }
+
+  return {
+    list: Array.from(merged.values()),
+    pages: pagesFetched,
+    totalElements,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Speech homework
 // ---------------------------------------------------------------------------
@@ -938,6 +997,7 @@ function buildBulkSpokenAnswers(speechDetail, opts) {
 module.exports = {
   getSubjects,
   getHomeworkList,
+  getAllHomeworks,
   getHomeworkDetail,
   getSpeechHomeworkDetail,
   submitHomework,
