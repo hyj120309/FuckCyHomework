@@ -460,19 +460,65 @@ const STATUS_LABELS = {
 };
 
 /**
- * Format a date/timestamp string into a short YYYY-MM-DD display.
- * Accepts ISO strings, epoch milliseconds (as string or number), or pre-formatted dates.
+ * 把服务端五花八门的日期字段统一转成 Date。
+ * 可能是：数字时间戳、数字字符串、"2026-12-10 23:59:00"、ISO、{time:...}、null
+ */
+function toDate(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (v instanceof Date) return isNaN(v.getTime()) ? null : v;
+
+  if (typeof v === 'number') {
+    if (!isFinite(v) || v <= 0) return null;
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  if (typeof v === 'object') {
+    // {time: ...} / {timestamp: ...} / {value: ...}
+    const inner = v.time !== undefined ? v.time
+                : v.timestamp !== undefined ? v.timestamp
+                : v.value !== undefined ? v.value : null;
+    return inner === null ? null : toDate(inner);
+  }
+
+  const s = String(v).trim();
+  if (!s || s === '0') return null;
+  if (/^\d{10,}$/.test(s)) {
+    const n = parseInt(s, 10);
+    // 10 位按秒，13 位按毫秒
+    const d = new Date(s.length <= 10 ? n * 1000 : n);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  // "2026-12-10 23:59:00" 在部分环境解析不稳，补成 ISO
+  const norm = s.replace(' ', 'T');
+  let d = new Date(norm);
+  if (isNaN(d.getTime())) d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Format a date/timestamp into a short YYYY-MM-DD display.
+ * Accepts ISO strings, epoch ms (number or string), or pre-formatted dates.
  */
 function formatDeadline(deadline) {
-  if (!deadline) return '';
-  const d = new Date(typeof deadline === 'string' && /^\d+$/.test(deadline)
-    ? parseInt(deadline, 10)
-    : deadline);
-  if (isNaN(d.getTime())) return String(deadline).slice(0, 10);
+  const d = toDate(deadline);
+  if (!d) {
+    return deadline ? String(deadline).slice(0, 10) : '';
+  }
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+/** YYYY-MM-DD HH:MM（列表用，比日期多精确到分钟） */
+function formatDeadlineTime(deadline) {
+  const d = toDate(deadline);
+  if (!d) return '';
+  const date = formatDeadline(d);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${date} ${hh}:${mm}`;
 }
 
 /**
@@ -581,12 +627,27 @@ async function getAllHomeworks(token, cookies, options) {
   const pageSize = options.pageSize || 20;
   const status   = options.status !== undefined ? options.status : 0;
   const maxPages = options.maxPages || 60;
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
 
   const merged = new Map();
   let page = 1;
   let totalPages = 1;
   let totalElements = 0;
   let pagesFetched = 0;
+  let totalPagesKnown = false;
+
+  function report(extra) {
+    if (!onProgress) return;
+    onProgress(Object.assign({
+      page:        page,
+      pagesFetched: pagesFetched,
+      totalPages:  totalPagesKnown ? totalPages : null,
+      remaining:   totalPagesKnown ? Math.max(0, totalPages - pagesFetched) : null,
+      items:       merged.size,
+    }, extra || {}));
+  }
+
+  report({ phase: 'start' });
 
   while (page <= totalPages && page <= maxPages) {
     let res = null;
@@ -597,8 +658,12 @@ async function getAllHomeworks(token, cookies, options) {
         status,
         subjectId: options.subjectId,
       });
-    } catch (_) {
+    } catch (err) {
       res = null;
+      if (page === 1) {
+        // 第一页就失败，说明是网络/登录问题，直接抛出更有意义
+        throw err;
+      }
     }
     if (!res) break;
 
@@ -609,16 +674,25 @@ async function getAllHomeworks(token, cookies, options) {
       if (!merged.has(key)) merged.set(key, hw);
     }
 
-    totalPages    = res.totalPages    || 1;
+    if (res.totalPages && res.totalPages > 0) {
+      totalPages = res.totalPages;
+      totalPagesKnown = true;
+    }
     totalElements = res.totalElements || merged.size;
+
+    report({ phase: 'page', lastPageItems: list.length });
 
     if (list.length === 0) break;
     page++;
   }
 
+  page = pagesFetched;
+  report({ phase: 'done' });
+
   return {
     list: Array.from(merged.values()),
     pages: pagesFetched,
+    totalPages: totalPagesKnown ? totalPages : pagesFetched,
     totalElements,
   };
 }
@@ -1005,6 +1079,9 @@ module.exports = {
   submitSpokenHomework,
   getHomeworkAuthority,
   formatHomeworkList,
+  formatDeadline,
+  formatDeadlineTime,
+  toDate,
   classifyHwType,
   buildH5Url,
   SUBJECT_COLORS,

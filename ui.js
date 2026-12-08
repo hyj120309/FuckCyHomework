@@ -385,7 +385,7 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
     });
 
     const listItems = homeworks.map(function (hw, i) {
-      const dl = hw.deadline ? new Date(hw.deadline).toLocaleDateString('zh-CN') : '';
+      const dl = homework.formatDeadline(hw.deadline);
       return (
         padEnd(i + 1, 4) + ' | ' +
         padEnd(hw.subject || '', 8) + ' | ' +
@@ -592,7 +592,8 @@ function showHomeworkDetail(homework, actions, onAction, onBack) {
   lines.push('{bold}{cyan-fg}科目:{/cyan-fg}{/bold}  ' + (homework.subjectName || homework.subject || ''));
   lines.push('{bold}{cyan-fg}类型:{/cyan-fg}{/bold}  ' + typeLabel(homework.type));
   lines.push('{bold}{cyan-fg}状态:{/cyan-fg}{/bold}  ' + '{' + statusColor(homework.status) + '-fg}' + statusLabel(homework.status) + '{/' + statusColor(homework.status) + '-fg}');
-  lines.push('{bold}{cyan-fg}截止:{/cyan-fg}{/bold}  ' + (homework.deadline || homework.endTime || ''));
+  lines.push('{bold}{cyan-fg}截止:{/cyan-fg}{/bold}  ' +
+    (homework.formatDeadlineTime(homework.deadline || homework.endTime) || '未设置'));
   lines.push('{bold}{cyan-fg}教师:{/cyan-fg}{/bold}  ' + (homework.teacherName || homework.teacher || ''));
   lines.push('');
   lines.push('{bold}{cyan-fg}描述:{/cyan-fg}{/bold}');
@@ -2219,6 +2220,110 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
 }
 
 // ─────────────────────────────────────────────
+// showFetchProgress
+// ─────────────────────────────────────────────
+
+/**
+ * 「获取全部作业」进度页。
+ *
+ * 显示：进度条 / 已获取页数 / 剩余页数 / 已收集作业数。
+ *
+ * 用法：
+ *   const p = ui.showFetchProgress();
+ *   p.update({ pagesFetched, totalPages, remaining, items });
+ *   p.done();   // 或直接切到下一页
+ *
+ * @returns {{update:function, done:function}}
+ */
+function showFetchProgress() {
+  clearScreen();
+  screen.focused = null;
+
+  blessed.box({
+    parent: screen, top: 0, left: 0, width: '100%', height: 1,
+    content: '  批量提交 · 获取作业',
+    style: { fg: 'black', bg: 'cyan', bold: true },
+  });
+
+  const box = blessed.box({
+    parent: screen,
+    top: 'center', left: 'center',
+    width: 70, height: 10,
+    border: { type: 'line' },
+    label: ' 正在获取全部作业 ',
+    tags: true,
+    style: { border: { fg: 'cyan' } },
+  });
+
+  const barLine = blessed.box({
+    parent: box, top: 1, left: 2, width: 66, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+
+  const pageLine = blessed.box({
+    parent: box, top: 3, left: 2, width: 66, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+
+  const itemLine = blessed.box({
+    parent: box, top: 5, left: 2, width: 66, height: 1,
+    content: '', tags: true, style: { fg: 'cyan' },
+  });
+
+  blessed.box({
+    parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
+    content: '  自动翻页中，请稍候…',
+    style: { fg: 'black', bg: 'blue' },
+  });
+
+  const BAR_W = 54;
+
+  function drawBar(done, total) {
+    if (!total) {
+      // 总页数未知：显示流动的点
+      return '{cyan-fg}' + '▌' + '░'.repeat(BAR_W - 1) + '{/cyan-fg}' + '  …';
+    }
+    const ratio  = total > 0 ? done / total : 0;
+    const filled = Math.min(BAR_W, Math.round(BAR_W * ratio));
+    const empty  = BAR_W - filled;
+    const pct    = Math.round(ratio * 100);
+    return '{cyan-fg}' + '█'.repeat(filled) + '{/cyan-fg}' +
+           '{gray-fg}' + '░'.repeat(empty) + '{/gray-fg}' + ' ' + pct + '%';
+  }
+
+  function render(st) {
+    const fetched = st.pagesFetched || 0;
+    const total   = st.totalPages;          // null = 未知
+    const remain  = st.remaining;           // null = 未知
+    const items   = st.items || 0;
+
+    barLine.setContent('  ' + drawBar(fetched, total));
+
+    if (total) {
+      pageLine.setContent(
+        '  已获取 {bold}{cyan-fg}' + fetched + '{/cyan-fg}{/bold} / ' + total + ' 页' +
+        '    剩余 {bold}{yellow-fg}' + remain + '{/yellow-fg}{/bold} 页'
+      );
+    } else {
+      pageLine.setContent(
+        '  已获取 {bold}{cyan-fg}' + fetched + '{/cyan-fg}{/bold} 页' +
+        '    正在探测总页数…'
+      );
+    }
+
+    itemLine.setContent('  已收集作业  {bold}' + items + '{/bold} 份');
+    screen.render();
+  }
+
+  render({ pagesFetched: 0, totalPages: null, remaining: null, items: 0 });
+
+  return {
+    update: function (st) { render(st || {}); },
+    done:   function () { /* 保持画面，由后续页面接管 */ },
+  };
+}
+
+// ─────────────────────────────────────────────
 // showBatchSpeechSelect
 // ─────────────────────────────────────────────
 
@@ -2279,7 +2384,7 @@ function showBatchSpeechSelect(items, onConfirm, onCancel) {
       const mark = selected[i] ? '[✓]' : '[ ]';
       const title = padEnd(hw.title || '(无标题)', 34);
       const subj  = padEnd(hw.subject || '', 8);
-      const dl    = (hw.deadline || '').replace('T', ' ').slice(0, 16);
+      const dl    = homework.formatDeadlineTime(hw.deadline);
       return mark + ' ' + title + ' | ' + subj + ' | ' + dl;
     });
     const cur = list.selected || 0;
@@ -2618,6 +2723,7 @@ module.exports = {
   showSpeechHomework,
   showSpokenBulkInput,
   showSpeechBulkSubmit,
+  showFetchProgress,
   showBatchSpeechSelect,
   showBatchProgress,
   showBatchResult,

@@ -75,22 +75,28 @@ module.exports = {
 //   3. 一次输入分数/正确率
 //   4. 逐份提交 + 实时进度
 async function showBatchSpeechScreen() {
-  const loader = ui.showLoading('获取全部作业...');
+  // 进度页：显示已获取/剩余页数
+  const progress = ui.showFetchProgress();
   let all = [];
   let fetchError = null;
+
   try {
     const res = await homework.getAllHomeworks(state.token, state.cookies, {
       status:  -1,      // 待完成 + 已提交，由用户自己决定要不要重提
       pageSize: 20,
+      onProgress: function (st) {
+        // 每页之间让出事件循环，保证进度条能画出来
+        progress.update(st);
+      },
     });
     all = (res && res.list) || [];
   } catch (e) {
     fetchError = e;
   }
-  loader.hide();
+  progress.done();
 
   if (fetchError) {
-    ui.showNotification('获取作业失败: ' + fetchError.message, 'error');
+    ui.showNotification('获取作业失败: ' + (fetchError.message || '未知错误'), 'error');
     showMainMenuScreen();
     return;
   }
