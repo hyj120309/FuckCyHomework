@@ -2241,7 +2241,7 @@ function showFetchProgress() {
 
   blessed.box({
     parent: screen, top: 0, left: 0, width: '100%', height: 1,
-    content: '  批量提交 · 获取作业',
+    content: '  批量提交 · 获取待完成作业',
     style: { fg: 'black', bg: 'cyan', bold: true },
   });
 
@@ -2250,7 +2250,7 @@ function showFetchProgress() {
     top: 'center', left: 'center',
     width: 70, height: 10,
     border: { type: 'line' },
-    label: ' 正在获取全部作业 ',
+    label: ' 正在获取待完成作业 ',
     tags: true,
     style: { border: { fg: 'cyan' } },
   });

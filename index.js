@@ -82,7 +82,9 @@ async function showBatchSpeechScreen() {
 
   try {
     const res = await homework.getAllHomeworks(state.token, state.cookies, {
-      status:  -1,      // 待完成 + 已提交，由用户自己决定要不要重提
+      // 只要待完成的（status=0）。已提交的作业重提没有意义，
+      // 而且 status=-1 时每页要发两次请求（0 和 1），白白翻倍。
+      status:   0,
       pageSize: 20,
       onProgress: function (st) {
         // 每页之间让出事件循环，保证进度条能画出来
@@ -101,13 +103,15 @@ async function showBatchSpeechScreen() {
     return;
   }
 
-  // 仅新语音
+  // 仅新语音 + 仅待完成
+  // 服务端理论上已经按 status=0 过滤过，这里再兜一层：
+  // 有些接口会忽略 status 参数，或者把已提交的混进来。
   const speechList = all.filter(function (hw) {
-    return Number(hw.type) === 110;
+    return Number(hw.type) === 110 && Number(hw.status) === 0;
   });
 
   if (speechList.length === 0) {
-    ui.showNotification('没有找到新语音作业', 'info');
+    ui.showNotification('没有待完成的新语音作业', 'info');
     showMainMenuScreen();
     return;
   }
