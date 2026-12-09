@@ -807,12 +807,19 @@ function showHomeworkDetail(hw, actions, onAction, onBack) {
   clearScreen();
   hw = hw || {};
 
+  // 先算出动作栏要占几行，正文区域再让位
+  const actsTmp = actions && actions.length > 0 ? actions : ['返回'];
+  const barW = actsTmp.reduce(function (sum, a) {
+    return sum + displayWidth(a) + 5;
+  }, 0);
+  const barLines = barW > (screen.width || 80) ? 2 : 1;
+
   const outerBox = blessed.box({
     parent: screen,
     top: 0,
     left: 0,
     width: '100%',
-    height: '100%-3',
+    height: '100%-' + (2 + barLines),
     border: { type: 'line' },
     label: ' ' + (hw.title || '作业详情') + ' ',
     scrollable: true,
@@ -849,14 +856,14 @@ function showHomeworkDetail(hw, actions, onAction, onBack) {
   outerBox.setContent(lines.join('\n'));
   outerBox.setScrollPerc(0);
 
-  // Action bar
   const actionBar = blessed.box({
     parent: screen,
     bottom: 1,
     left: 0,
     width: '100%',
-    height: 1,
+    height: barLines,
     content: '',
+    tags: true,
     style: { fg: 'black', bg: 'blue' },
   });
 
@@ -866,7 +873,7 @@ function showHomeworkDetail(hw, actions, onAction, onBack) {
     left: 0,
     width: '100%',
     height: 1,
-    content: '  Tab 切换操作  Enter 执行  ESC 返回',
+    content: '  Tab 切换操作   Enter 执行   ESC 返回',
     style: { fg: 'black', bg: 'blue' },
   });
 
@@ -875,10 +882,18 @@ function showHomeworkDetail(hw, actions, onAction, onBack) {
 
   function renderActionBar() {
     const parts = acts.map(function (a, i) {
-      if (i === actionIdx) return ' [{bold}' + a + '{/bold}] ';
+      if (i === actionIdx) return '{black-fg}{yellow-bg}{bold} ' + a + ' {/bold}{/yellow-bg}{/black-fg}';
       return '  ' + a + '  ';
     });
-    actionBar.setContent('{center}' + parts.join('|') + '{/center}');
+
+    let text;
+    if (barLines === 1) {
+      text = parts.join('|');
+    } else {
+      const half = Math.ceil(parts.length / 2);
+      text = parts.slice(0, half).join('|') + '\n' + parts.slice(half).join('|');
+    }
+    actionBar.setContent(text);
     screen.render();
   }
 
@@ -1489,24 +1504,24 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
     function enterHandler() {
       screen.unkey(['enter'], enterHandler);
       screen.unkey(['escape'], escHandler);
-      screen.unkey(['s'], bulkHandler);
+      screen.unkey(['s', 'S-s'], bulkHandler);
       startAnswering();
     }
     function escHandler() {
       screen.unkey(['escape'], escHandler);
       screen.unkey(['enter'], enterHandler);
-      screen.unkey(['s'], bulkHandler);
+      screen.unkey(['s', 'S-s'], bulkHandler);
       if (onCancel) onCancel();
     }
     function bulkHandler() {
       screen.unkey(['enter'], enterHandler);
       screen.unkey(['escape'], escHandler);
-      screen.unkey(['s'], bulkHandler);
+      screen.unkey(['s', 'S-s'], bulkHandler);
       startBulkSubmit();
     }
     if (totalSupported + totalManualJudge > 0) {
       screen.key(['enter'], enterHandler);
-      screen.key(['s'], bulkHandler);
+      screen.key(['s', 'S-s'], bulkHandler);
     }
     screen.key(['escape'], escHandler);
 
@@ -2199,7 +2214,9 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
 
   blessed.box({
     parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
-    content: '  Tab 切换   Enter 下一步 / 提交   Backspace 删除   ESC 取消',
+    content: HAS_JUDGE
+      ? '  Tab 切换   Enter 下一步 / 提交   Backspace 删除   ESC 取消'
+      : '  Enter 提交   Backspace 删除   ESC 取消',
     style: { fg: 'black', bg: 'blue' },
   });
   blessed.box({
@@ -2778,15 +2795,15 @@ function showBatchSpeechSelect(items, onConfirm, onCancel) {
 
   function cleanup() {
     list.unkey(['space'], handlers.space);
-    list.unkey(['a', 'A'], handlers.all);
-    list.unkey(['n', 'N'], handlers.none);
+    list.unkey(['a', 'S-a'], handlers.all);
+    list.unkey(['n', 'S-n'], handlers.none);
     list.unkey(['enter'], handlers.enter);
     screen.unkey(['escape'], handlers.escape);
   }
 
   list.key(['space'], handlers.space);
-  list.key(['a', 'A'], handlers.all);
-  list.key(['n', 'N'], handlers.none);
+  list.key(['a', 'S-a'], handlers.all);
+  list.key(['n', 'S-n'], handlers.none);
   list.key(['enter'], handlers.enter);
   screen.key(['escape'], handlers.escape);
 
@@ -3041,7 +3058,7 @@ function showBatchResult(results, onClose) {
 
   const box = blessed.box({
     parent: screen,
-    top: 2, left: 1, width: '100%-2', height: '100%-6',
+    top: 2, left: 1, width: '100%-2', height: '100%-4',
     border: { type: 'line' },
     label: ' 提交结果 ',
     scrollable: true, alwaysScroll: true,
