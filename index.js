@@ -120,18 +120,30 @@ async function showBatchSpeechScreen() {
     speechList,
     async function onConfirm(picked) {
       // 一次输入分数 + 正确率（题目数未知，用 batchCount 模式）
-      ui.showSpokenBulkInput(
-        {
-          title:      picked.length + ' 份新语音作业',
-          batchCount: picked.length,
-        },
-        async function onParams(vals) {
-          await runBatchSubmit(picked, vals);
-        },
-        function onCancel() {
-          showMainMenuScreen();
-        }
-      );
+      function askParams() {
+        ui.showSpokenBulkInput(
+          {
+            title:      picked.length + ' 份新语音作业',
+            batchCount: picked.length,
+          },
+          function onParams(vals) {
+            // 提交前再确认一次，避免按错直接跑 N 份
+            ui.showBatchConfirm(
+              picked.length,
+              vals,
+              async function () {
+                await runBatchSubmit(picked, vals);
+              },
+              askParams,
+              showMainMenuScreen
+            );
+          },
+          function onCancel() {
+            showMainMenuScreen();
+          }
+        );
+      }
+      askParams();
     },
     function onCancel() {
       showMainMenuScreen();
@@ -142,13 +154,14 @@ async function showBatchSpeechScreen() {
 // ─── runBatchSubmit ───────────────────────────────────────────────────────────
 async function runBatchSubmit(list, vals) {
   const total = list.length;
-  const progress = ui.showBatchProgress(total);
+  const progress = ui.showBatchProgress(total, true);
 
   const results = [];
   let ok = 0;
   let fail = 0;
 
   for (let i = 0; i < list.length; i++) {
+    if (progress.isAborted()) break;
     const hw = list[i];
 
     progress.update({
@@ -205,6 +218,14 @@ async function runBatchSubmit(list, vals) {
       note: success ? ('✓ ' + message) : ('✗ ' + message),
     });
     await new Promise(function (r) { setImmediate(r); });
+  }
+
+  if (progress.isAborted() && results.length < total) {
+    results.push({
+      title:   '（已中断）',
+      ok:      false,
+      message: '剩余 ' + (total - results.length) + ' 份未提交',
+    });
   }
 
   ui.showBatchResult(results, function () {
@@ -270,7 +291,7 @@ async function showAccountSelectScreen(isStartup) {
 
       if (result && result.token) {
         applyAuthState(result);
-        ui.showNotification('登录成功！', 'success');
+        await ui.showNotificationAndWait('登录成功！', 'success');
         showMainMenuScreen();
       } else {
         ui.showNotification('登录失败: ' + (error ? error.message : '未知错误'), 'error');
@@ -318,7 +339,8 @@ async function showSubjectFilterScreen() {
     },
     function onBack() {
       showMainMenuScreen();
-    }
+    },
+    status
   );
 }
 
@@ -479,7 +501,7 @@ async function handleHomeworkAction(action, hw) {
           submitLoader.hide();
 
           if (result && result.success) {
-            ui.showNotification('提交成功！', 'success');
+            await ui.showNotificationAndWait('提交成功！', 'success');
             showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
           } else {
             ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
@@ -520,7 +542,7 @@ async function handleHomeworkAction(action, hw) {
           submitLoader.hide();
 
           if (result && result.success) {
-            ui.showNotification('提交成功！共 ' + answers.length + ' 题', 'success');
+            await ui.showNotificationAndWait('提交成功！共 ' + answers.length + ' 题', 'success');
             showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
           } else {
             ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
@@ -562,7 +584,7 @@ async function handleHomeworkAction(action, hw) {
           submitLoader.hide();
 
           if (result && result.success) {
-            ui.showNotification('提交成功！', 'success');
+            await ui.showNotificationAndWait('提交成功！', 'success');
             showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
           } else {
             ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
@@ -622,7 +644,7 @@ async function handleHomeworkAction(action, hw) {
           submitLoader.hide();
 
           if (result && result.success) {
-            ui.showNotification('打卡提交成功！', 'success');
+            await ui.showNotificationAndWait('打卡提交成功！', 'success');
             showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
           } else {
             ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
@@ -678,7 +700,7 @@ function showSettingsScreen() {
         return;
       }
       auth.addOrUpdateAccount(Object.assign({}, account, { username, password }));
-      ui.showNotification('设置已保存', 'success');
+      await ui.showNotificationAndWait('设置已保存', 'success');
       showMainMenuScreen();
     },
     function onBack() {
@@ -702,7 +724,7 @@ function showLoginUI() {
       const result = await auth.login(username, password);
       if (result && result.token) {
         applyAuthState(result);
-        ui.showNotification('登录成功！', 'success');
+        await ui.showNotificationAndWait('登录成功！', 'success');
         showMainMenuScreen();
       } else {
         if (showError) showError('登录失败，请检查用户名和密码');

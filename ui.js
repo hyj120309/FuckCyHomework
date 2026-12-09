@@ -5,6 +5,9 @@ const homework = require('./homework');
 
 let screen = null;
 
+// 当前显示中的通知，切屏时由 clearScreen 一并清掉
+let activeNotification = null;
+
 // ─────────────────────────────────────────────
 // init / destroy
 // ─────────────────────────────────────────────
@@ -44,6 +47,7 @@ function clearScreen() {
   screen.children.slice().forEach(function (c) {
     c.detach();
   });
+  activeNotification = null;
   // 清掉上一页残留的所有按键监听。
   // 注意 blessed 的 screen.key() 实际注册的是 'key <name>' 事件
   // （Screen.key -> program.key.apply(screen, ...) -> screen.on('key tab')），
@@ -80,6 +84,108 @@ function endTextboxRead(tb) {
   }
 }
 
+/**
+ * 自管单行输入框。
+ *
+ * blessed 的 textbox 在 inputOnFocus 下有两大坑：
+ *   1. grabKeys=true 时 screen 级按键全失效，Enter 要按两次
+ *   2. setValue 预填后光标在末尾，用户输入会拼接到旧值后面
+ *
+ * 这里不走 textbox，自己维护缓冲区 + 光标，由页面统一在 keypress 里分发。
+ *
+ * @param {object} opts - { parent, top, left, width, label, placeholder, maxLen, filter }
+ * @returns {{ handleKey, getValue, setValue, focus, box, isFocused }}
+ */
+/**
+ * 页面刚打开时忽略回车。
+ *
+ * blessed 对同一个 '\r' 会派发两次（enter + return）。
+ * 上一页按 Enter 跳转后，第二次派发会漏进新页面，
+ * 被误认为「用户在新页面按了回车」，直接把流程推进一格。
+ *
+ * 用法：
+ *   const guard = makeEnterGuard();
+ *   ...
+ *   if (key.name === 'enter' || key.name === 'return') {
+ *     if (guard.ignore()) return;
+ *     ...
+ *   }
+ */
+function makeEnterGuard(ms) {
+  const openedAt = Date.now();
+  const window_ = ms || 150;
+  return {
+    ignore: function () { return Date.now() - openedAt < window_; },
+  };
+}
+
+function makeLineInput(opts) {
+  opts = opts || {};
+  const parent  = opts.parent || screen;
+  const width   = opts.width || 18;
+  const maxLen  = opts.maxLen || 16;
+  const filter  = opts.filter || function (ch) { return /^[0-9.\-]$/.test(ch); };
+
+  let buf     = '';
+  let focused = false;
+
+  const box = blessed.box({
+    parent: parent,
+    top:    opts.top,
+    left:   opts.left,
+    width:  width,
+    height: 1,
+    content: '',
+    tags:   true,
+    style:  { fg: 'white', bg: 'blue', bold: true },
+  });
+
+  function render() {
+    let text;
+    if (focused) {
+      text = ' ' + buf + '{underline} {/underline}';
+    } else {
+      text = buf ? ' ' + buf : ' {gray-fg}' + (opts.placeholder || '') + '{/gray-fg}';
+    }
+    box.setContent(text);
+    if (screen) screen.render();
+  }
+
+  function handleKey(ch, key) {
+    if (!focused || !key) return false;
+    const name = key.name;
+
+    if (name === 'backspace') {
+      buf = buf.slice(0, -1);
+      render();
+      return true;
+    }
+    if (name === 'enter' || name === 'return' || name === 'tab' ||
+        name === 'escape' || name === 'left' || name === 'right') {
+      return false;          // 交给页面处理
+    }
+    if (ch && ch.length === 1 && filter(ch)) {
+      if (buf.length < maxLen) {
+        buf += ch;
+        render();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  return {
+    box: box,
+    handleKey: handleKey,
+    getValue: function () { return buf; },
+    setValue: function (v) { buf = String(v == null ? '' : v); render(); },
+    focus: function () { focused = true; render(); },
+    blur: function () { focused = false; render(); },
+    isFocused: function () { return focused; },
+    clear: function () { buf = ''; render(); },
+  };
+}
+
 function typeColor(type) {
   // type is an integer hwType
   const speechTypes   = [6, 17, 110];
@@ -109,9 +215,33 @@ function typeLabel(hwType) {
   return map[hwType] || '📋作业';
 }
 
+/**
+ * 表格专用的类型标签：不带 emoji。
+ * emoji 在不同终端/字体下宽度不一致（有的算 1 列有的算 2 列），
+ * 放进定宽表格必然错位，所以列表页只用纯文字。
+ */
+function typeLabelPlain(hwType) {
+  const map = {
+    6:   '英语听说',
+    17:  '中文听说',
+    110: '新语音',
+    13:  '打卡(旧)',
+    107: '新打卡',
+    105: '答题卡',
+    100: '答题',
+    102: '答题',
+    114: '中文作文',
+    115: '英文作文',
+    111: '试卷',
+    116: '辅导',
+  };
+  return map[hwType] || '作业';
+}
+
 function statusLabel(status) {
-  // 直接显示数字状态码
-  return String(status !== undefined && status !== null ? status : '?');
+  const map = { 0: '待完成', 1: '已提交', 2: '已批改', 3: '已过期' };
+  const s = Number(status);
+  return map[s] || String(status !== undefined && status !== null ? status : '?');
 }
 
 function statusColor(status) {
@@ -124,17 +254,72 @@ function statusColor(status) {
   return map[status] || 'white';
 }
 
-function padEnd(str, len) {
-  str = String(str || '');
-  // crude visual-width padding (CJK chars count as 2)
-  let w = 0;
-  for (let i = 0; i < str.length; i++) {
-    const c = str.charCodeAt(i);
-    w += (c > 0x2e7f) ? 2 : 1;
+// ── 文本宽度工具 ────────────────────────────────────────────
+//
+// 终端里中文占 2 列、ASCII 占 1 列，emoji 也是 2 列但用 charCodeAt
+// 会把它当成两个「宽字符」算成 4 列。这里统一按码点判断。
+
+function charWidth(cp) {
+  // 控制字符不占位
+  if (cp < 32) return 0;
+  // 组合附加符号
+  if (cp >= 0x0300 && cp <= 0x036F) return 0;
+  // 零宽字符
+  if (cp === 0x200B || cp === 0x200C || cp === 0x200D || cp === 0xFEFF) return 0;
+
+  // CJK 统一表意文字、假名、韩文、全角符号
+  if ((cp >= 0x1100 && cp <= 0x115F) ||   // 韩文字母
+      (cp >= 0x2E80 && cp <= 0xA4CF) ||   // CJK 部首 ~ 彝文
+      (cp >= 0xAC00 && cp <= 0xD7A3) ||   // 韩文音节
+      (cp >= 0xF900 && cp <= 0xFAFF) ||   // CJK 兼容表意
+      (cp >= 0xFE30 && cp <= 0xFE6F) ||   // CJK 兼容形式
+      (cp >= 0xFF00 && cp <= 0xFF60) ||   // 全角 ASCII
+      (cp >= 0xFFE0 && cp <= 0xFFE6)) {
+    return 2;
   }
-  const pad = len - w;
-  if (pad > 0) return str + ' '.repeat(pad);
-  return str;
+
+  // emoji 及杂项符号
+  if ((cp >= 0x1F300 && cp <= 0x1F9FF) ||   // 各类 emoji
+      (cp >= 0x1F000 && cp <= 0x1F02F) ||   // 麻将等
+      (cp >= 0x2600 && cp <= 0x27BF) ||     // 杂项符号 / 装饰符号
+      (cp >= 0x1F1E6 && cp <= 0x1F1FF)) {   // 区域指示符（国旗）
+    return 2;
+  }
+
+  return 1;
+}
+
+/** 字符串在终端里的显示宽度 */
+function displayWidth(str) {
+  str = String(str == null ? '' : str);
+  let w = 0;
+  for (const ch of str) {          // for..of 按码点遍历，正确处理代理对
+    w += charWidth(ch.codePointAt(0));
+  }
+  return w;
+}
+
+/** 按显示宽度截断，超出部分用 … 代替 */
+function truncate(str, len) {
+  str = String(str == null ? '' : str);
+  if (displayWidth(str) <= len) return str;
+
+  let out = '';
+  let w = 0;
+  for (const ch of str) {
+    const cw = charWidth(ch.codePointAt(0));
+    if (w + cw > len - 1) break;   // 留 1 列给省略号
+    out += ch;
+    w += cw;
+  }
+  return out + '…';
+}
+
+/** 按显示宽度右补空格（超长时先截断） */
+function padEnd(str, len) {
+  const t = truncate(str, len);
+  const pad = len - displayWidth(t);
+  return pad > 0 ? t + ' '.repeat(pad) : t;
 }
 
 // ─────────────────────────────────────────────
@@ -349,12 +534,17 @@ function showMainMenu(username, onSelect) {
     left: 0,
     width: '100%',
     height: 1,
-    content: '  ↑↓ 移动  Enter 选择  Ctrl+C 退出',
+    content: '  ↑↓ 移动   Enter 选择   ESC 退出',
     style: { fg: 'black', bg: 'blue' },
   });
 
   list.on('select', function (item, index) {
     onSelect(index, menuItems[index]);
+  });
+
+  list.key(['escape'], function () {
+    screen.destroy();
+    process.exit(0);
   });
 
   list.focus();
@@ -365,7 +555,7 @@ function showMainMenu(username, onSelect) {
 // showHomeworkList
 // ─────────────────────────────────────────────
 
-function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPrevPage, onFilter, onStatusFilter, onBack) {
+function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPrevPage, onFilter, onStatusFilter, onBack, status) {
   clearScreen();
 
   const pg    = paginationInfo || {};
@@ -373,7 +563,13 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
   const total = pg.totalPages || 1;
   const count = pg.total      || (homeworks ? homeworks.length : 0);
 
-  const title = '作业列表  第' + page + '/' + total + '页  共' + count + '条';
+  // 当前筛选状态：0=待完成 1=已提交 -1=全部
+  const curStatus = (status === undefined || status === null) ? 0 : status;
+  const statusTag = curStatus === 0 ? '待完成'
+                  : curStatus === 1 ? '已提交'
+                  : '全部';
+
+  const title = '作业列表 [' + statusTag + ']  第' + page + '/' + total + '页  共' + count + '条';
 
   const outerBox = blessed.box({
     parent: screen,
@@ -386,7 +582,9 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
     style: { border: { fg: 'cyan' } },
   });
 
-  if (!homeworks || homeworks.length === 0) {
+  const isEmpty = !homeworks || homeworks.length === 0;
+
+  if (isEmpty) {
     blessed.text({
       parent: outerBox,
       top: 'center',
@@ -394,38 +592,42 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
       content: '暂无作业',
       style: { fg: 'gray' },
     });
-
-    // ESC 仍可返回
-    screen.key(['escape'], function escBack() {
-      screen.unkey(['escape'], escBack);
-      if (onBack) onBack();
-    });
   } else {
-    // Header row
-    const header = '  ' +
-      padEnd('序号', 4) + ' | ' +
-      padEnd('科目', 8) + ' | ' +
-      padEnd('标题', 22) + ' | ' +
-      padEnd('类型', 8) + ' | ' +
-      padEnd('状态', 6) + ' | ' +
-      '截止日期';
+    // 列宽按终端宽度分配：窄屏时标题列自动收窄
+    const W = screen.width || 80;
+    const wIdx  = 4;
+    const wSubj = 10;
+    const wType = 9;
+    const wStat = 6;
+    const wDate = 10;
+    // 固定列 + 分隔符 ' | ' ×5 + 左右边距
+    const fixed = wIdx + wSubj + wType + wStat + wDate + 3 * 5 + 4;
+    const wTitle = Math.max(8, Math.min(24, W - fixed - 3));
+
+    // 表头与 list item 都从第 0 列开始，不能加前导空格
+    const header = padEnd('序号', wIdx) + ' | ' +
+      padEnd('科目', wSubj) + ' | ' +
+      padEnd('标题', wTitle) + ' | ' +
+      padEnd('类型', wType) + ' | ' +
+      padEnd('状态', wStat) + ' | ' +
+      padEnd('截止日期', wDate);
 
     blessed.text({
       parent: outerBox,
       top: 0,
-      left: 1,
+      left: 0,
       content: header,
       style: { fg: 'cyan', bold: true },
     });
 
     const listItems = homeworks.map(function (hw, i) {
-      const dl = homework.formatDeadline(hw.deadline);
+      const dl = homework.formatDeadline(hw.deadline) || '-';
       return (
-        padEnd(i + 1, 4) + ' | ' +
-        padEnd(hw.subject || '', 8) + ' | ' +
-        padEnd(hw.title || '', 22) + ' | ' +
-        padEnd(typeLabel(hw.type), 8) + ' | ' +
-        padEnd(statusLabel(hw.status), 6) + ' | ' +
+        padEnd(i + 1, wIdx) + ' | ' +
+        padEnd(hw.subject || '', wSubj) + ' | ' +
+        padEnd(hw.title || '', wTitle) + ' | ' +
+        padEnd(typeLabelPlain(hw.type), wType) + ' | ' +
+        padEnd(statusLabel(hw.status), wStat) + ' | ' +
         dl
       );
     });
@@ -450,38 +652,35 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
       if (onSelect) onSelect(homeworks[index]);
     });
 
-    // 翻页：左右方向键 / [ ]
-    list.key(['right', ']'], function () {
-      if (page < total && onNextPage) onNextPage();
-    });
-
-    list.key(['left', '['], function () {
-      if (page > 1 && onPrevPage) onPrevPage();
-    });
-
-    // 状态切换：0=待完成 1=已提交 -1=全部
-    list.key(['tab'], function () {
-      if (onStatusFilter) onStatusFilter(-1);
-    });
-
-    list.key(['0'], function () {
-      if (onStatusFilter) onStatusFilter(0);
-    });
-
-    list.key(['1'], function () {
-      if (onStatusFilter) onStatusFilter(1);
-    });
-
-    list.key(['f'], function () {
-      if (onFilter) onFilter();
-    });
-
-    list.key(['escape', 'backspace'], function () {
-      if (onBack) onBack();
-    });
-
     list.focus();
   }
+
+  // ── 按键统一绑在 screen 上，空列表时同样有效 ──────────────
+  function nextStatus() {
+    // 0 → 1 → -1 → 0 循环
+    const next = curStatus === 0 ? 1 : (curStatus === 1 ? -1 : 0);
+    if (onStatusFilter) onStatusFilter(next);
+  }
+
+  const handlers = {
+    tab:    nextStatus,
+    zero:   function () { if (onStatusFilter) onStatusFilter(0); },
+    one:    function () { if (onStatusFilter) onStatusFilter(1); },
+    all:    function () { if (onStatusFilter) onStatusFilter(-1); },
+    filter: function () { if (onFilter) onFilter(); },
+    next:   function () { if (page < total && onNextPage) onNextPage(); },
+    prev:   function () { if (page > 1 && onPrevPage) onPrevPage(); },
+    back:   function () { if (onBack) onBack(); },
+  };
+
+  screen.key(['tab'], handlers.tab);
+  screen.key(['0'], handlers.zero);
+  screen.key(['1'], handlers.one);
+  screen.key(['a'], handlers.all);
+  screen.key(['f'], handlers.filter);
+  screen.key(['right', ']'], handlers.next);
+  screen.key(['left', '['], handlers.prev);
+  screen.key(['escape', 'backspace'], handlers.back);
 
   // 底部双行帮助栏
   blessed.box({
@@ -490,7 +689,7 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
     left: 0,
     width: '100%',
     height: 1,
-    content: '  ← 上一页   → 下一页   0 待完成   1 已提交   Tab 全部   f 筛选科目',
+    content: '  ← 上一页   → 下一页   Tab 切换状态   0 待完成   1 已提交   a 全部   f 筛选科目',
     style: { fg: 'black', bg: 'blue' },
   });
 
@@ -900,7 +1099,19 @@ function showLoading(message) {
 // showNotification
 // ─────────────────────────────────────────────
 
-function showNotification(message, type) {
+/**
+ * 底部浮层通知。
+ *
+ * 注意：调用后如果立刻 clearScreen() 切屏，通知会随之消失
+ * （控件被 detach）。需要「提示完再跳转」的场景请用
+ * showNotificationAndWait()。
+ *
+ * @param {string} message
+ * @param {string} type - success | error | info
+ * @param {number} [ms] - 显示时长，默认 2500
+ * @returns {Promise} 通知消失后 resolve
+ */
+function showNotification(message, type, ms) {
   const colorMap = {
     success: 'green',
     error:   'red',
@@ -908,16 +1119,27 @@ function showNotification(message, type) {
   };
   const fg = colorMap[type] || 'cyan';
 
+  // 同一时间只保留一个通知
+  if (activeNotification) {
+    try { activeNotification.detach(); } catch (_) {}
+    activeNotification = null;
+  }
+
+  // 宽度按「显示宽度」算，中文占 2 列
+  const textW = displayWidth(message || '');
+  const width  = Math.min(Math.max(textW + 4, 20), Math.max(20, (screen.width || 80) - 4));
+
   const notif = blessed.box({
     parent: screen,
-    bottom: 1,
+    bottom: 2,           // 不压住 bottom:0 / bottom:1 的两行帮助栏
     right: 1,
-    width: Math.min(Math.max((message || '').length + 4, 20), 60),
+    width: width,
     height: 3,
     border: { type: 'line' },
     content: ' ' + (message || ''),
     align: 'center',
     valign: 'middle',
+    tags: true,
     style: {
       fg: fg,
       bg: 'black',
@@ -925,12 +1147,25 @@ function showNotification(message, type) {
     },
   });
 
+  activeNotification = notif;
   screen.render();
 
-  setTimeout(function () {
-    notif.detach();
-    screen.render();
-  }, 3000);
+  return new Promise(function (resolve) {
+    setTimeout(function () {
+      if (activeNotification === notif) activeNotification = null;
+      try { notif.detach(); } catch (_) {}
+      screen.render();
+      resolve();
+    }, ms || 2500);
+  });
+}
+
+/**
+ * 提示并等待其消失，然后再执行后续动作。
+ * 用于「提交成功 → 返回列表」这类需要让用户看到提示的流程。
+ */
+async function showNotificationAndWait(message, type, ms) {
+  await showNotification(message, type, ms);
 }
 
 // ─────────────────────────────────────────────
@@ -1366,47 +1601,73 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
         style: { fg: 'white' },
       });
 
-      const scoreInput = blessed.textbox({
-        parent: screen, top: promptTop + 1, left: 2,
-        width: 18, height: 1,
-        inputOnFocus: true,
-        style: { fg: 'white', bg: 'blue', focus: { bg: 'blue', bold: true } },
+      const scoreInput = makeLineInput({
+        top: promptTop + 1, left: 2, width: 18,
+        placeholder: '默认 100',
+        maxLen: 3,
+        filter: function (ch) { return /^[0-9]$/.test(ch); },
       });
 
       blessed.box({
+        parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
+        content: '  ← 上一题   → 下一题   Enter 下一步   ESC 退出答题',
+        style: { fg: 'black', bg: 'blue' },
+      });
+      blessed.box({
         parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-        content: '  ← 上一题   → 下一题   Enter 下一步',
+        content: '  直接输入数字即可，留空按 100 分提交',
         style: { fg: 'black', bg: 'blue' },
       });
 
       function readScore() {
         const raw    = scoreInput.getValue().trim();
         const parsed = parseInt(raw, 10);
-        savedScores[qIdx] = (!isNaN(parsed) && parsed >= 0 && parsed <= 100) ? parsed : 100;
+        // 留空 = 100；越界不再静默吞掉，原样保留交给服务端判断
+        savedScores[qIdx] = raw === '' ? 100 : (isNaN(parsed) ? 100 : parsed);
       }
 
       function leftHandler() {
-        screen.unkey(['left'], leftHandler);
+        cleanup();
         readScore();
         prevQuestion();
       }
       function rightHandler() {
-        screen.unkey(['right'], rightHandler);
+        cleanup();
         readScore();
         nextQuestion();
       }
       function enterHandler() {
-        screen.unkey(['enter'], enterHandler);
+        cleanup();
         readScore();
         phase = 'audio';
         renderQuestion();
       }
+      function escHandler() {
+        cleanup();
+        if (onCancel) onCancel();
+      }
+      function cleanup() {
+        screen.removeListener('keypress', onKeypress);
+      }
 
-      screen.key(['left'],  leftHandler);
-      screen.key(['right'], rightHandler);
-      screen.key(['enter'], enterHandler);
+      // 本页自行接管 keypress，不再用 textbox（避开 grabKeys 导致的双 Enter）
+      const enterGuard = makeEnterGuard();
+      function onKeypress(ch, key) {
+        if (!key) return;
+        if (scoreInput.handleKey(ch, key)) return;
+        if (key.name === 'left')  { leftHandler();  return; }
+        if (key.name === 'right') { rightHandler(); return; }
+        if (key.name === 'enter' || key.name === 'return') {
+          if (enterGuard.ignore()) return;
+          enterHandler();
+          return;
+        }
+        if (key.name === 'escape') { escHandler(); return; }
+      }
+      screen.on('keypress', onKeypress);
 
-      scoreInput.setValue(String(savedScores[qIdx]));
+      // 不预填 100，避免 "100" + 用户输入拼成 "10085"
+      scoreInput.setValue('');
       scoreInput.focus();
       screen.render();
     }
@@ -1440,16 +1701,21 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
         style: { fg: 'white' },
       });
 
-      const pathInput = blessed.textbox({
-        parent: screen, top: promptTop + 1, left: 2,
-        width: '100%-6', height: 1,
-        inputOnFocus: true,
-        style: { fg: 'white', bg: 'blue', focus: { bg: 'blue', bold: true } },
+      const pathInput = makeLineInput({
+        top: promptTop + 1, left: 2, width: Math.max(30, screen.width - 8),
+        placeholder: '留空表示不上传录音',
+        maxLen: 200,
+        filter: function (ch) { return ch >= ' ' && ch !== '\x7f'; },
       });
 
       blessed.box({
+        parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
+        content: '  ← 返回分数页   → 下一题   Enter 下一题   ESC 返回分数页',
+        style: { fg: 'black', bg: 'blue' },
+      });
+      blessed.box({
         parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-        content: '  ← 返回分数页   → 下一题   Enter 下一题   ESC 跳过',
+        content: '  录音文件路径留空则不带录音提交',
         style: { fg: 'black', bg: 'blue' },
       });
 
@@ -1458,30 +1724,44 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
       }
 
       function leftHandler() {
-        screen.unkey(['left'], leftHandler);
+        cleanup();
         phase = 'score';
         renderQuestion();
       }
       function escHandler() {
-        screen.unkey(['escape'], escHandler);
+        // 文案说「返回分数页」，行为也保持一致
+        cleanup();
         phase = 'score';
         renderQuestion();
       }
       function rightHandler() {
-        screen.unkey(['right'], rightHandler);
+        cleanup();
         savePath();
         nextQuestion();
       }
       function enterHandler() {
-        screen.unkey(['enter'], enterHandler);
+        cleanup();
         savePath();
         nextQuestion();
       }
+      function cleanup() {
+        screen.removeListener('keypress', onKeypress);
+      }
 
-      screen.key(['left'],   leftHandler);
-      screen.key(['escape'], escHandler);
-      screen.key(['right'],  rightHandler);
-      screen.key(['enter'],  enterHandler);
+      const enterGuard = makeEnterGuard();
+      function onKeypress(ch, key) {
+        if (!key) return;
+        if (pathInput.handleKey(ch, key)) return;
+        if (key.name === 'left')   { leftHandler();  return; }
+        if (key.name === 'escape') { escHandler();   return; }
+        if (key.name === 'right')  { rightHandler(); return; }
+        if (key.name === 'enter' || key.name === 'return') {
+          if (enterGuard.ignore()) return;
+          enterHandler();
+          return;
+        }
+      }
+      screen.on('keypress', onKeypress);
 
       pathInput.setValue(savedAudioPaths[qIdx] || '');
       pathInput.focus();
@@ -1583,25 +1863,17 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
     function showConfirmSubmit() {
       clearScreen();
 
-      blessed.box({
-        parent: screen,
-        top: 'center',
-        left: 'center',
-        width: 36,
-        height: 1,
-        content: '{center}全部 ' + n + ' 题已填写，确认提交？{/center}',
-        tags: true,
-        style: { fg: 'white' },
-      });
+      const W = 40;
 
+      // 标题写进列表的 label，避免两个控件都 top:'center' 互相盖住
       const confirmList = blessed.list({
         parent: screen,
         top: 'center',
         left: 'center',
-        width: 36,
-        height: 6,
+        width: W,
+        height: 7,
         border: { type: 'line' },
-        label: ' 确认提交 ',
+        label: ' 全部 ' + n + ' 题已填写，确认提交？ ',
         keys: true,
         vi: false,
         mouse: true,
@@ -1616,12 +1888,19 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
         },
       });
 
+      blessed.box({
+        parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
+        content: '  ↑↓ 选择   Enter 确认   ESC 返回修改',
+        style: { fg: 'black', bg: 'blue' },
+      });
+
       function escHandler() {
         screen.unkey(['escape'], escHandler);
         renderQuestion();
       }
 
       confirmList.on('select', function (item, index) {
+        screen.unkey(['escape'], escHandler);
         if (index === 0) {
           submitAll();
         } else {
@@ -2410,23 +2689,60 @@ function showBatchSpeechSelect(items, onConfirm, onCancel) {
     return selected.filter(Boolean).length;
   }
 
-  function refresh() {
-    const rows = items.map(function (hw, i) {
-      // 注意：blessed 的 list item 不解析 tags，这里用纯文本符号
-      const mark = selected[i] ? '[✓]' : '[ ]';
-      const title = padEnd(hw.title || '(无标题)', 34);
-      const subj  = padEnd(hw.subject || '', 8);
-      const dl    = homework.formatDeadlineTime(hw.deadline);
-      return mark + ' ' + title + ' | ' + subj + ' | ' + dl;
-    });
-    const cur = list.selected || 0;
-    list.setItems(rows);
-    if (rows.length) list.select(Math.min(cur, rows.length - 1));
+  // 每行的标题列宽按终端宽度算，避免长标题顶破右边框
+  function rowTitleWidth() {
+    const W = screen.width || 80;
+    // '[✓] ' + 标题 + ' | ' + 科目(8) + ' | ' + 时间(16) + 边框/缩进
+    return Math.max(10, W - 2 - 4 - 3 - 8 - 3 - 16 - 2);
+  }
 
+  function buildRow(hw, i) {
+    // blessed 的 list item 不解析 tags，这里用纯文本符号
+    const mark = selected[i] ? '[✓]' : '[ ]';
+    const title = padEnd(hw.title || '(无标题)', rowTitleWidth());
+    const subj  = padEnd(hw.subject || '', 8);
+    const dl    = homework.formatDeadlineTime(hw.deadline);
+    return mark + ' ' + title + ' | ' + subj + ' | ' + dl;
+  }
+
+  function refreshInfo() {
     infoBar.setContent(
       '  共 {bold}' + items.length + '{/bold} 份新语音作业，已选 ' +
       '{bold}{green-fg}' + selectedCount() + '{/green-fg}{/bold} 份'
     );
+  }
+
+  let listPopulated = false;
+
+  /**
+   * 重绘全部行。
+   *
+   * 首次调用必须 setItems（此时 this.items 还是空的，直接 setItem 会崩）；
+   * 之后只逐条 setItem —— setItems 会把滚动位置重置到顶部，
+   * 用户勾选第 20 项后画面会跳回第 1 项。
+   */
+  function refreshAll() {
+    const cur = list.selected || 0;
+    const rows = items.map(buildRow);
+
+    if (!listPopulated) {
+      list.setItems(rows);
+      listPopulated = true;
+    } else {
+      for (let i = 0; i < rows.length; i++) {
+        list.setItem(i, rows[i]);
+      }
+    }
+
+    list.select(Math.min(cur, items.length - 1));
+    refreshInfo();
+    screen.render();
+  }
+
+  /** 只更新某一行（勾选时用），滚动位置完全不动 */
+  function refreshRow(i) {
+    list.setItem(i, buildRow(items[i], i));
+    refreshInfo();
     screen.render();
   }
 
@@ -2436,15 +2752,15 @@ function showBatchSpeechSelect(items, onConfirm, onCancel) {
     const i = list.selected;
     if (i === undefined || i === null || i < 0 || i >= items.length) return;
     selected[i] = !selected[i];
-    refresh();
+    refreshRow(i);        // 只改这一行，滚动位置不动
   };
   handlers.all = function () {
     selected.fill(true);
-    refresh();
+    refreshAll();
   };
   handlers.none = function () {
     selected.fill(false);
-    refresh();
+    refreshAll();
   };
   handlers.enter = function () {
     const picked = items.filter(function (_, i) { return selected[i]; });
@@ -2462,19 +2778,112 @@ function showBatchSpeechSelect(items, onConfirm, onCancel) {
 
   function cleanup() {
     list.unkey(['space'], handlers.space);
-    list.unkey(['a'], handlers.all);
-    list.unkey(['n'], handlers.none);
+    list.unkey(['a', 'A'], handlers.all);
+    list.unkey(['n', 'N'], handlers.none);
     list.unkey(['enter'], handlers.enter);
     screen.unkey(['escape'], handlers.escape);
   }
 
   list.key(['space'], handlers.space);
-  list.key(['a'], handlers.all);
-  list.key(['n'], handlers.none);
+  list.key(['a', 'A'], handlers.all);
+  list.key(['n', 'N'], handlers.none);
   list.key(['enter'], handlers.enter);
   screen.key(['escape'], handlers.escape);
 
-  refresh();
+  refreshAll();
+  list.focus();
+  screen.render();
+}
+
+// ─────────────────────────────────────────────
+// showBatchConfirm
+// ─────────────────────────────────────────────
+
+/**
+ * 批量提交 · 最终确认页
+ *
+ * 单份一键提交有确认页，批量原来没有 —— 参数页按 Enter 就直接开始
+ * 提交 N 份作业，中途无法中断。这里补上。
+ *
+ * @param {number}   count     - 作业份数
+ * @param {object}   vals      - { score, accuracyRate, scoreOutOfRange }
+ * @param {function} onConfirm
+ * @param {function} onBack    - 返回参数页
+ * @param {function} onCancel
+ */
+function showBatchConfirm(count, vals, onConfirm, onBack, onCancel) {
+  clearScreen();
+
+  const st = vals || {};
+  const scoreOOR = (st.score < 0 || st.score > 100);
+  const rate = typeof st.accuracyRate === 'number' ? st.accuracyRate : 1;
+
+  blessed.box({
+    parent: screen, top: 0, left: 0, width: '100%', height: 1,
+    content: '  批量提交 · 确认',
+    style: { fg: 'black', bg: 'yellow', bold: true },
+  });
+
+  const lines = [];
+  lines.push('{bold}即将提交 {/bold}{bold}{yellow-fg}' + count + '{/yellow-fg}{/bold}{bold} 份新语音作业{/bold}');
+  lines.push('');
+  lines.push('  每份的计分/朗读题  →  {bold}' +
+    (scoreOOR ? '{yellow-fg}' : '') + st.score + (scoreOOR ? '{/yellow-fg}' : '') + '{/bold} 分' +
+    (scoreOOR ? '  {red-fg}(超出 0-100，服务端可能拒收){/red-fg}' : ''));
+  lines.push('  每份的判对错题    →  正确率 {bold}' + Math.round(rate * 100) + '%{/bold}');
+  lines.push('');
+  lines.push('{yellow-fg}  提交过程中无法中断，请确认参数无误。{/yellow-fg}');
+
+  blessed.box({
+    parent: screen, top: 2, left: 1, width: '100%-2', height: 10,
+    border: { type: 'line' },
+    label: ' 提交摘要 ',
+    tags: true,
+    content: lines.join('\n'),
+    style: { border: { fg: 'yellow' } },
+  });
+
+  const list = blessed.list({
+    parent: screen, top: 13, left: 1, width: '100%-2', height: 7,
+    border: { type: 'line' },
+    label: ' 操作 ',
+    keys: true, vi: false, mouse: true,
+    items: [
+      '  ✓ 确认，开始提交  ',
+      '  ✎ 返回修改分数/正确率  ',
+      '  ✗ 取消，返回主菜单  ',
+    ],
+    style: {
+      border: { fg: 'yellow' },
+      selected: { fg: 'black', bg: 'yellow', bold: true },
+      item: { fg: 'white' },
+    },
+  });
+
+  blessed.box({
+    parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
+    content: '  ↑↓ 选择   Enter 确认   ESC 取消',
+    style: { fg: 'black', bg: 'blue' },
+  });
+
+  function escHandler() {
+    screen.unkey(['escape'], escHandler);
+    if (onCancel) onCancel();
+  }
+
+  list.on('select', function (item, index) {
+    screen.unkey(['escape'], escHandler);
+    if (index === 0) {
+      if (onConfirm) onConfirm();
+    } else if (index === 1) {
+      if (onBack) onBack();
+    } else {
+      if (onCancel) onCancel();
+    }
+  });
+
+  screen.key(['escape'], escHandler);
+  list.select(0);
   list.focus();
   screen.render();
 }
@@ -2491,7 +2900,7 @@ function showBatchSpeechSelect(items, onConfirm, onCancel) {
  * @param {number} total
  * @returns {{update:function, finish:function}}
  */
-function showBatchProgress(total) {
+function showBatchProgress(total, onAbort) {
   clearScreen();
   total = total || 0;
 
@@ -2531,11 +2940,23 @@ function showBatchProgress(total) {
     content: '', tags: true, style: { fg: 'gray' },
   });
 
-  blessed.box({
+  const helpBar = blessed.box({
     parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-    content: '  请勿关闭，正在自动逐份提交…',
+    content: '  正在自动逐份提交…',
     style: { fg: 'black', bg: 'blue' },
   });
+
+  // ESC 中断：由调用方通过 onAbort 决定是否支持
+  let aborted = false;
+  if (typeof onAbort === 'function') {
+    helpBar.setContent('  正在自动逐份提交…   按 ESC 中断（当前这份会提交完）');
+    screen.key(['escape'], function escAbort() {
+      screen.unkey(['escape'], escAbort);
+      aborted = true;
+      helpBar.setContent('  {black-bg}{red-fg} 正在中断，等待当前作业完成… {/red-fg}{/black-bg}');
+      screen.render();
+    });
+  }
 
   const BAR_W = 56;
 
@@ -2580,6 +3001,7 @@ function showBatchProgress(total) {
   return {
     update: function (state) { render(state || {}); },
     finish: function () { /* 保持画面，由结果页接管 */ },
+    isAborted: function () { return aborted; },
   };
 }
 
@@ -2631,15 +3053,17 @@ function showBatchResult(results, onClose) {
 
   blessed.box({
     parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-    content: '  Enter 返回主菜单   ↑↓ 滚动',
+    content: '  Enter/ESC 返回主菜单   ↑↓ 滚动',
     style: { fg: 'black', bg: 'blue' },
   });
 
-  function enterHandler() {
-    screen.unkey(['enter'], enterHandler);
+  function close() {
+    screen.unkey(['enter'], close);
+    screen.unkey(['escape'], close);
     if (onClose) onClose();
   }
-  screen.key(['enter'], enterHandler);
+  screen.key(['enter'], close);
+  screen.key(['escape'], close);
 
   box.focus();
   screen.render();
@@ -2664,10 +3088,18 @@ function showFileUploadTest(token, cookies, onBack) {
     tags: true, style: { fg: 'yellow' },
   });
 
-  const inputBox = blessed.textbox({
-    parent: screen, top: 6, left: 2, width: '100%-4', height: 3,
-    border: { type: 'line' }, label: ' 文件路径 ', inputOnFocus: true,
-    style: { border: { fg: 'green' }, fg: 'white', bg: 'black', focus: { bg: 'black', bold: true } },
+  blessed.box({
+    parent: screen, top: 5, left: 2, width: '100%-4', height: 3,
+    border: { type: 'line' }, label: ' 文件路径 ',
+    tags: true,
+    style: { border: { fg: 'green' } },
+  });
+
+  const pathInput = makeLineInput({
+    top: 6, left: 4, width: Math.max(30, screen.width - 12),
+    placeholder: '/path/to/file.mp3',
+    maxLen: 200,
+    filter: function (ch) { return ch >= ' ' && ch !== '\x7f'; },
   });
 
   const resultBox = blessed.box({
@@ -2684,14 +3116,16 @@ function showFileUploadTest(token, cookies, onBack) {
     style: { fg: 'black', bg: 'blue' },
   });
 
+  let busy = false;   // 防重入：一次上传只允许一个进行中的请求
+
   function escHandler() {
-    screen.unkey(['escape'], escHandler);
-    screen.unkey(['enter'], enterHandler);
+    screen.removeListener('keypress', onKeypress);
     if (onBack) onBack();
   }
 
   function enterHandler() {
-    const filePath = inputBox.getValue().trim();
+    if (busy) return;
+    const filePath = pathInput.getValue().trim();
     if (!filePath) {
       resultBox.setContent('{red-fg}错误: 请输入文件路径{/red-fg}');
       screen.render();
@@ -2705,6 +3139,7 @@ function showFileUploadTest(token, cookies, onBack) {
       return;
     }
 
+    busy = true;
     resultBox.setContent('{yellow-fg}上传中...\n文件: ' + filePath + '{/yellow-fg}');
     screen.render();
 
@@ -2713,6 +3148,7 @@ function showFileUploadTest(token, cookies, onBack) {
 
     speech.uploadAudioFile(token, cookies, filePath, testHomeworkId)
       .then(function (url) {
+        busy = false;
         if (url) {
           resultBox.setContent('{green-fg}上传成功！\n\n下载链接:\n{/green-fg}' + url);
         } else {
@@ -2721,14 +3157,26 @@ function showFileUploadTest(token, cookies, onBack) {
         screen.render();
       })
       .catch(function (err) {
+        busy = false;
         resultBox.setContent('{red-fg}上传异常:\n' + (err.message || err) + '{/red-fg}');
         screen.render();
       });
   }
 
-  screen.key(['escape'], escHandler);
-  screen.key(['enter'], enterHandler);
-  inputBox.focus();
+  const enterGuard = makeEnterGuard();
+  function onKeypress(ch, key) {
+    if (!key) return;
+    if (pathInput.handleKey(ch, key)) return;
+    if (key.name === 'escape') { escHandler(); return; }
+    if (key.name === 'enter' || key.name === 'return') {
+      if (enterGuard.ignore()) return;
+      enterHandler();
+      return;
+    }
+  }
+  screen.on('keypress', onKeypress);
+
+  pathInput.focus();
   screen.render();
 }
 
@@ -2750,6 +3198,7 @@ module.exports = {
   showInputPopup,
   showLoading,
   showNotification,
+  showNotificationAndWait,
   showPersonalInfo,
   showSettings,
   showSpeechHomework,
@@ -2757,6 +3206,7 @@ module.exports = {
   showSpeechBulkSubmit,
   showFetchProgress,
   showBatchSpeechSelect,
+  showBatchConfirm,
   showBatchProgress,
   showBatchResult,
   showFileUploadTest,
