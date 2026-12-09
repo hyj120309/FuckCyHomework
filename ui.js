@@ -44,13 +44,40 @@ function clearScreen() {
   screen.children.slice().forEach(function (c) {
     c.detach();
   });
-  // Remove all keypress handlers that leaked from previous screens.
-  // Re-attach only the permanent Ctrl+C exit handler.
-  screen.removeAllListeners('keypress');
+  // 清掉上一页残留的所有按键监听。
+  // 注意 blessed 的 screen.key() 实际注册的是 'key <name>' 事件
+  // （Screen.key -> program.key.apply(screen, ...) -> screen.on('key tab')），
+  // 只清 'keypress' 会漏掉这些，导致离开页面后按键仍然触发旧逻辑。
+  // blessed 的 Node 是自研 EventEmitter，没有 eventNames()，直接读 _events
+  const evtNames = Object.keys(screen._events || {});
+  evtNames.forEach(function (name) {
+    if (name === 'keypress' || String(name).indexOf('key ') === 0) {
+      screen.removeAllListeners(name);
+    }
+  });
+  // 重新挂上常驻的 Ctrl+C
   screen.key(['C-c'], function () {
     screen.destroy();
     process.exit(0);
   });
+}
+
+/**
+ * 结束 textbox 的读取状态。
+ *
+ * blessed 的 textbox 在 inputOnFocus 下会进入 readInput，期间 grabKeys=true，
+ * screen 级按键全部失效。切换焦点前必须先 _done，否则旧控件会继续吞按键。
+ */
+function endTextboxRead(tb) {
+  if (!tb) return;
+  // tab 会被 textbox 当作普通字符插进 value，这里先清掉
+  if (typeof tb.getValue === 'function') {
+    const v = String(tb.getValue() || '');
+    if (v.indexOf('\t') >= 0) tb.setValue(v.replace(/\t/g, ''));
+  }
+  if (typeof tb._done === 'function') {
+    tb._done(null, tb.getValue ? tb.getValue() : undefined);
+  }
 }
 
 function typeColor(type) {
@@ -231,14 +258,21 @@ function showLoginScreen(onLogin) {
   let focusIdx = 0;
 
   function nextFocus() {
+    const cur = focusOrder[focusIdx];
+    endTextboxRead(cur);
     focusIdx = (focusIdx + 1) % focusOrder.length;
-    focusOrder[focusIdx].focus();
-    screen.render();
+    setTimeout(function () {
+      focusOrder[focusIdx].focus();
+      screen.render();
+    }, 0);
   }
 
-  screen.key(['tab'], function () {
-    nextFocus();
-  });
+  // Tab 绑在控件上而不是 screen 上：
+  // textbox 聚焦时 grabKeys=true，screen 级的 'key tab' 不会触发。
+  // 元素级监听在 grabKeys 状态下仍然有效。
+  usernameInput.key(['tab'], function () { nextFocus(); });
+  passwordInput.key(['tab'], function () { nextFocus(); });
+  loginButton.key(['tab'], function () { nextFocus(); });
 
   usernameInput.key(['enter'], function () {
     nextFocus();
@@ -570,8 +604,9 @@ function showAccountSelect(accounts, currentUsername, onSelect, onAddNew, onBack
 // showHomeworkDetail
 // ─────────────────────────────────────────────
 
-function showHomeworkDetail(homework, actions, onAction, onBack) {
+function showHomeworkDetail(hw, actions, onAction, onBack) {
   clearScreen();
+  hw = hw || {};
 
   const outerBox = blessed.box({
     parent: screen,
@@ -580,44 +615,40 @@ function showHomeworkDetail(homework, actions, onAction, onBack) {
     width: '100%',
     height: '100%-3',
     border: { type: 'line' },
-    label: ' ' + (homework.title || '作业详情') + ' ',
+    label: ' ' + (hw.title || '作业详情') + ' ',
     scrollable: true,
     alwaysScroll: true,
     keys: true,
     vi: false,
+    tags: true,
+    padding: { left: 1, right: 1 },
     style: { border: { fg: 'cyan' } },
   });
 
+  // 内容直接交给 outerBox，让它自己滚动；
+  // 不再套一层固定高度的内层 box（长描述会被裁掉且滚不到）。
   const lines = [];
-  lines.push('{bold}{cyan-fg}科目:{/cyan-fg}{/bold}  ' + (homework.subjectName || homework.subject || ''));
-  lines.push('{bold}{cyan-fg}类型:{/cyan-fg}{/bold}  ' + typeLabel(homework.type));
-  lines.push('{bold}{cyan-fg}状态:{/cyan-fg}{/bold}  ' + '{' + statusColor(homework.status) + '-fg}' + statusLabel(homework.status) + '{/' + statusColor(homework.status) + '-fg}');
+  lines.push('{bold}{cyan-fg}科目:{/cyan-fg}{/bold}  ' + (hw.subjectName || hw.subject || ''));
+  lines.push('{bold}{cyan-fg}类型:{/cyan-fg}{/bold}  ' + typeLabel(hw.type));
+  lines.push('{bold}{cyan-fg}状态:{/cyan-fg}{/bold}  ' + '{' + statusColor(hw.status) + '-fg}' + statusLabel(hw.status) + '{/' + statusColor(hw.status) + '-fg}');
   lines.push('{bold}{cyan-fg}截止:{/cyan-fg}{/bold}  ' +
-    (homework.formatDeadlineTime(homework.deadline || homework.endTime) || '未设置'));
-  lines.push('{bold}{cyan-fg}教师:{/cyan-fg}{/bold}  ' + (homework.teacherName || homework.teacher || ''));
+    (homework.formatDeadlineTime(hw.deadline || hw.endTime) || '未设置'));
+  lines.push('{bold}{cyan-fg}教师:{/cyan-fg}{/bold}  ' + (hw.teacherName || hw.teacher || ''));
   lines.push('');
   lines.push('{bold}{cyan-fg}描述:{/cyan-fg}{/bold}');
-  const desc = homework.description || homework.content || homework.desc || '暂无描述';
-  desc.split('\n').forEach(function (l) { lines.push('  ' + l); });
+  const desc = hw.description || hw.content || hw.desc || '暂无描述';
+  String(desc).split('\n').forEach(function (l) { lines.push('  ' + l); });
 
-  if (homework.topics && homework.topics.length > 0) {
+  if (hw.topics && hw.topics.length > 0) {
     lines.push('');
     lines.push('{bold}{cyan-fg}题目列表:{/cyan-fg}{/bold}');
-    homework.topics.forEach(function (t, i) {
+    hw.topics.forEach(function (t, i) {
       lines.push('  ' + (i + 1) + '. ' + (t.title || t.content || JSON.stringify(t)));
     });
   }
 
-  blessed.box({
-    parent: outerBox,
-    top: 0,
-    left: 1,
-    width: '100%-4',
-    height: lines.length + 1,
-    content: lines.join('\n'),
-    tags: true,
-    style: { fg: 'white' },
-  });
+  outerBox.setContent(lines.join('\n'));
+  outerBox.setScrollPerc(0);
 
   // Action bar
   const actionBar = blessed.box({
@@ -922,13 +953,14 @@ function showPersonalInfo(userInfo, onBack) {
 
   const info = userInfo || {};
   const fields = [
-    ['用户名',   info.username   || info.loginName  || ''],
-    ['姓名',     info.realName   || info.name        || ''],
-    ['学校',     info.schoolName || info.school      || ''],
-    ['班级',     info.className  || info.clazz       || ''],
-    ['学号',     info.studentNo  || info.studentId   || ''],
-    ['邮箱',     info.email      || ''],
-    ['手机',     info.mobile     || info.phone       || ''],
+    ['用户名',   info.username  || info.loginName  || '-'],
+    ['姓名',     info.realName  || info.name       || '-'],
+    ['学校',     info.schoolName|| info.school     || '-'],
+    ['班级',     info.className || info.clazz      || '-'],
+    ['学号',     info.studentNo || info.studentId  || '-'],
+    ['年级',     info.grade                        || '-'],
+    ['性别',     info.gender                       || '-'],
+    ['账号ID',   info.accountId || info.userId     || '-'],
   ];
 
   fields.forEach(function (f, i) {

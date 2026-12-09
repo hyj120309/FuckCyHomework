@@ -646,15 +646,16 @@ async function showPersonalInfoScreen() {
   const cl_info = cfg.clazzInfo || {};
   const school = ui_info.school || {};
 
+  // 键名必须和 ui.showPersonalInfo 里读取的字段一致
   const info = {
-    '姓名': ui_info.name || '-',
-    '学号': ui_info.studentNo || ui_info.code || '-',
-    '登录账号': ui_info.loginName || cfg.username || '-',
-    '学校': school.schoolName || '-',
-    '班级': cl_info.name || '-',
-    '年级': cl_info.gradeCode ? (cl_info.phaseName || '') + cl_info.gradeCode + '年级' : '-',
-    '性别': ui_info.gender === '1' ? '男' : (ui_info.gender === '2' ? '女' : '-'),
-    '账号ID': cfg.userId || '-',
+    username:  ui_info.loginName || cfg.username || '-',
+    realName:  ui_info.name || '-',
+    schoolName: school.schoolName || '-',
+    className: cl_info.name || '-',
+    studentNo: ui_info.studentNo || ui_info.code || '-',
+    grade:     cl_info.gradeCode ? ((cl_info.phaseName || '') + cl_info.gradeCode + '年级') : '-',
+    gender:    ui_info.gender === '1' ? '男' : (ui_info.gender === '2' ? '女' : '-'),
+    accountId: cfg.userId || '-',
   };
 
   ui.showPersonalInfo(info, function onBack() {
