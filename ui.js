@@ -1032,36 +1032,54 @@ function showInputPopup(title, prompt, onConfirm, onCancel) {
     style: { fg: 'white' },
   });
 
-  const input = blessed.textbox({
+  // 用自管输入：blessed textbox 在 inputOnFocus 下会丢掉聚焦后的第一个字符
+  const input = makeLineInput({
     parent: box,
     top: 3,
     left: 2,
-    width: '100%-6',
-    height: 1,
-    inputOnFocus: true,
-    style: {
-      fg: 'white',
-      bg: 'blue',
-      focus: { bg: 'blue', bold: true },
-    },
+    width: Math.max(20, 50 - 6),
+    placeholder: '',
+    maxLen: 300,
+    filter: function (ch) { return ch >= ' ' && ch !== '\x7f'; },
   });
 
   blessed.text({
     parent: box,
     top: 5,
     left: 2,
-    content: 'Enter 确认  ESC 取消',
+    content: 'Enter 确认   ESC 取消',
     style: { fg: 'gray' },
   });
 
-  input.key(['enter'], function () {
+  let done = false;
+  const enterGuard = makeEnterGuard();
+
+  function submit() {
+    if (done) return;
+    done = true;
+    screen.removeListener('keypress', onKeypress);
     const val = input.getValue();
     if (onConfirm) onConfirm(val);
-  });
+  }
 
-  input.key(['escape'], function () {
+  function cancel() {
+    if (done) return;
+    done = true;
+    screen.removeListener('keypress', onKeypress);
     if (onCancel) onCancel();
-  });
+  }
+
+  function onKeypress(ch, key) {
+    if (!key) return;
+    if (input.handleKey(ch, key)) return;
+    if (key.name === 'escape') { cancel(); return; }
+    if (key.name === 'enter' || key.name === 'return') {
+      if (enterGuard.ignore()) return;
+      submit();
+      return;
+    }
+  }
+  screen.on('keypress', onKeypress);
 
   input.focus();
   screen.render();
@@ -1357,7 +1375,6 @@ function showSettings(config, onSave, onBack) {
     statusText.setContent('保存中...');
     screen.render();
     screen.unkey(['escape'], escHandler);
-    screen.unkey(['tab'], tabHandler);
     if (onSave) onSave({ username, password });
   }
 
@@ -1365,15 +1382,19 @@ function showSettings(config, onSave, onBack) {
   let focusIdx = 0;
 
   function nextFocus() {
+    const cur = focusOrder[focusIdx];
+    endTextboxRead(cur);
     focusIdx = (focusIdx + 1) % focusOrder.length;
-    focusOrder[focusIdx].focus();
-    screen.render();
+    setTimeout(function () {
+      focusOrder[focusIdx].focus();
+      screen.render();
+    }, 0);
   }
 
-  function tabHandler() {
-    nextFocus();
-  }
-  screen.key(['tab'], tabHandler);
+  // Tab 绑在控件上：textbox 聚焦时 grabKeys=true，screen 级 Tab 不会触发
+  newUsernameInput.key(['tab'], function () { nextFocus(); });
+  newPasswordInput.key(['tab'], function () { nextFocus(); });
+  saveButton.key(['tab'], function () { nextFocus(); });
 
   newUsernameInput.key(['enter'], function () { nextFocus(); });
   newPasswordInput.key(['enter'], function () { doSave(); });
@@ -1382,7 +1403,6 @@ function showSettings(config, onSave, onBack) {
 
   function escHandler() {
     screen.unkey(['escape'], escHandler);
-    screen.unkey(['tab'], tabHandler);
     if (onBack) onBack();
   }
   screen.key(['escape'], escHandler);
