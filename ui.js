@@ -245,11 +245,13 @@ function makeLineInput(opts) {
   });
 
   function render() {
+    // censor: 密码框只显示星号，长度与真实内容一致
+    const shown = opts.censor ? '*'.repeat(buf.length) : buf;
     let text;
     if (focused) {
-      text = ' ' + buf + '{underline} {/underline}';
+      text = ' ' + shown + '{underline} {/underline}';
     } else {
-      text = buf ? ' ' + buf : ' {gray-fg}' + (opts.placeholder || '') + '{/gray-fg}';
+      text = shown ? ' ' + shown : ' {gray-fg}' + (opts.placeholder || '') + '{/gray-fg}';
     }
     box.setContent(text);
     if (screen) screen.render();
@@ -452,20 +454,6 @@ function showLoginScreen(onLogin) {
     style: { fg: 'white' },
   });
 
-  const usernameInput = blessed.textbox({
-    parent: box,
-    top: 1,
-    left: 10,
-    width: 36,
-    height: 1,
-    inputOnFocus: true,
-    style: {
-      fg: 'white',
-      bg: 'blue',
-      focus: { bg: 'blue', bold: true },
-    },
-  });
-
   blessed.text({
     parent: box,
     top: 4,
@@ -474,19 +462,19 @@ function showLoginScreen(onLogin) {
     style: { fg: 'white' },
   });
 
-  const passwordInput = blessed.textbox({
-    parent: box,
-    top: 4,
-    left: 10,
-    width: 36,
-    height: 1,
-    inputOnFocus: true,
-    censor: true,
-    style: {
-      fg: 'white',
-      bg: 'blue',
-      focus: { bg: 'blue', bold: true },
-    },
+  const printable = function (ch) { return ch >= ' ' && ch !== '\x7f'; };
+
+  // 用自管输入组件：blessed textbox 在 Enter 之后会 _done()，
+  // 关掉 grabKeys 并移除 keypress 监听，登录失败后就再也输不进字、
+  // Tab 也不响应（表现为「界面卡住」）。这个组件没有这个问题。
+  const usernameInput = makeLineInput({
+    parent: box, top: 1, left: 10, width: 36,
+    maxLen: 40, placeholder: '请输入用户名', filter: printable,
+  });
+
+  const passwordInput = makeLineInput({
+    parent: box, top: 4, left: 10, width: 36,
+    maxLen: 64, censor: true, placeholder: '请输入密码', filter: printable,
   });
 
   const loginButton = blessed.button({
@@ -500,7 +488,6 @@ function showLoginScreen(onLogin) {
     style: {
       fg: 'black',
       bg: 'cyan',
-      focus: { bg: 'yellow', bold: true },
       hover: { bg: 'yellow' },
     },
   });
@@ -523,61 +510,71 @@ function showLoginScreen(onLogin) {
     style: { fg: 'gray' },
   });
 
-  function showError(message) {
-    statusText.style.fg = 'red';
-    statusText.setContent(message);
+  // 焦点：0=用户名 1=密码 2=登录按钮
+  let focusIdx = 0;
+  let busy = false;
+
+  function renderFocus() {
+    loginButton.style.bg = focusIdx === 2 ? 'yellow' : 'cyan';
+    loginButton.style.bold = focusIdx === 2;
+    if (focusIdx === 0) { usernameInput.focus(); passwordInput.blur(); }
+    else if (focusIdx === 1) { usernameInput.blur(); passwordInput.focus(); }
+    else { usernameInput.blur(); passwordInput.blur(); }
     screen.render();
   }
 
+  function focusAt(i) {
+    focusIdx = (i + 3) % 3;
+    renderFocus();
+  }
+
+  function showError(message) {
+    statusText.style.fg = 'red';
+    statusText.setContent(message);
+    busy = false;
+    renderFocus();
+  }
+
   function doLogin() {
+    if (busy) return;
     const username = usernameInput.getValue().trim();
     const password = passwordInput.getValue();
     if (!username || !password) {
       showError('请输入用户名和密码');
       return;
     }
+    busy = true;
     statusText.style.fg = 'yellow';
     statusText.setContent('登录中...');
     screen.render();
     onLogin(username, password, showError);
   }
 
-  // Tab cycling
-  const focusOrder = [usernameInput, passwordInput, loginButton];
-  let focusIdx = 0;
+  loginButton.on('press', function () { doLogin(); });
 
-  function nextFocus() {
-    const cur = focusOrder[focusIdx];
-    endTextboxRead(cur);
-    focusIdx = (focusIdx + 1) % focusOrder.length;
-    setTimeout(function () {
-      focusOrder[focusIdx].focus();
-      screen.render();
-    }, 0);
+  // 同一个 \r 会被 blessed 派发成 enter + return 两次，去重
+  let lastEnterAt = 0;
+  function onKeypress(ch, key) {
+    if (!key) return;
+    if (key.name === 'tab') {
+      focusAt(focusIdx + 1);
+      return;
+    }
+    if (key.name === 'enter' || key.name === 'return') {
+      const now = Date.now();
+      if (now - lastEnterAt < 120) return;
+      lastEnterAt = now;
+      if (focusIdx === 0) { focusAt(1); return; }
+      doLogin();
+      return;
+    }
+    if (focusIdx === 2) return;             // 按钮上不接收字符
+    if (focusIdx === 0) usernameInput.handleKey(ch, key);
+    else passwordInput.handleKey(ch, key);
   }
+  screen.on('keypress', onKeypress);
 
-  // Tab 绑在控件上而不是 screen 上：
-  // textbox 聚焦时 grabKeys=true，screen 级的 'key tab' 不会触发。
-  // 元素级监听在 grabKeys 状态下仍然有效。
-  usernameInput.key(['tab'], function () { nextFocus(); });
-  passwordInput.key(['tab'], function () { nextFocus(); });
-  loginButton.key(['tab'], function () { nextFocus(); });
-
-  usernameInput.key(['enter'], function () {
-    nextFocus();
-  });
-
-  passwordInput.key(['enter'], function () {
-    doLogin();
-  });
-
-  // blessed Button 在 Enter/空格按下时会自动触发 'press'，
-  // 只绑 press，避免一次回车触发两次 doLogin
-  loginButton.on('press', function () {
-    doLogin();
-  });
-
-  usernameInput.focus();
+  focusAt(0);
   screen.render();
 }
 
