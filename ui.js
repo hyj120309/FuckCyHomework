@@ -342,20 +342,20 @@ function typeLabelPlain(hwType) {
   return map[hwType] || '作业';
 }
 
-function statusLabel(status) {
-  const map = { 0: '待完成', 1: '已提交', 2: '已批改', 3: '已过期' };
+// status = completeStatus（0=未完成, 1=已提交）
+// corrected = 人工批改是否全部完成（homework.normalizeHomework 计算）
+function statusLabel(status, corrected) {
   const s = Number(status);
-  return map[s] || String(status !== undefined && status !== null ? status : '?');
+  if (s === 0) return '待完成';
+  if (s === 1) return corrected ? '已批改' : '已提交';
+  return String(status !== undefined && status !== null ? status : '?');
 }
 
-function statusColor(status) {
-  const map = {
-    0: 'yellow',
-    1: 'green',
-    2: 'cyan',
-    3: 'red',
-  };
-  return map[status] || 'white';
+function statusColor(status, corrected) {
+  const s = Number(status);
+  if (s === 0) return 'yellow';
+  if (s === 1) return corrected ? 'cyan' : 'green';
+  return 'white';
 }
 
 // ── 文本宽度工具 ────────────────────────────────────────────
@@ -729,7 +729,7 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
         padEnd(hw.subject || '', wSubj) + ' | ' +
         padEnd(hw.title || '', wTitle) + ' | ' +
         padEnd(typeLabelPlain(hw.type), wType) + ' | ' +
-        padEnd(statusLabel(hw.status), wStat) + ' | ' +
+        padEnd(statusLabel(hw.status, hw.corrected), wStat) + ' | ' +
         dl
       );
     });
@@ -971,7 +971,7 @@ function showHomeworkDetail(hw, actions, onAction, onBack) {
   const lines = [];
   lines.push('{bold}{cyan-fg}科目:{/cyan-fg}{/bold}  ' + (hw.subjectName || hw.subject || ''));
   lines.push('{bold}{cyan-fg}类型:{/cyan-fg}{/bold}  ' + typeLabel(hw.type));
-  lines.push('{bold}{cyan-fg}状态:{/cyan-fg}{/bold}  ' + '{' + statusColor(hw.status) + '-fg}' + statusLabel(hw.status) + '{/' + statusColor(hw.status) + '-fg}');
+  lines.push('{bold}{cyan-fg}状态:{/cyan-fg}{/bold}  ' + '{' + statusColor(hw.status, hw.corrected) + '-fg}' + statusLabel(hw.status, hw.corrected) + '{/' + statusColor(hw.status, hw.corrected) + '-fg}');
   lines.push('{bold}{cyan-fg}截止:{/cyan-fg}{/bold}  ' +
     (homework.formatDeadlineTime(hw.deadline || hw.endTime) || '未设置'));
   lines.push('{bold}{cyan-fg}教师:{/cyan-fg}{/bold}  ' + (hw.teacherName || hw.teacher || ''));

@@ -125,7 +125,19 @@ function normalizeHomework(hw) {
     subject:     hw.subjectName || SUBJECT_NAME_MAP[hw.subjectCode] || SUBJECT_NAME_MAP[hw.subjectId] || hw.subject || '',
     subjectId:   hw.subjectCode  || hw.subjectId   || '',
     type:        hw.hwType !== undefined ? hw.hwType : (hw.homeworkType || hw.type || 0),
-    status:      hw.submitStatus !== undefined ? hw.submitStatus : (hw.stuHwStatus || hw.status || 0),
+    // 提交状态：服务端真实字段是 completeStatus（0=未完成, 1=已提交）。
+    // 注意 item.status 是「作业状态码 hwStateCode」（1=进行中, 4=已过期,
+    // 5/6/7=已提交后的各种状态），跟是否提交完全不是一回事 ——
+    // 之前误把 item.status 当提交状态，导致待完成作业全显示「已提交」，
+    // 批量提交也筛不出任何作业。
+    status:      hw.completeStatus !== undefined ? Number(hw.completeStatus)
+                 : (hw.submitStatus !== undefined ? hw.submitStatus
+                 : (hw.stuHwStatus !== undefined ? hw.stuHwStatus : 0)),
+    // 原始作业状态码，拼 H5 地址时要用
+    stateCode:   hw.status,
+    // 批改完成：人工批改题目全部批完（没有人工题则视为不适用）
+    corrected:   Number(hw.manualCorrectQuesCnt || 0) > 0 &&
+                 Number(hw.manualCorrectedQuesCnt || 0) >= Number(hw.manualCorrectQuesCnt || 0),
     deadline:    hw.endTime      || hw.endDateTime || hw.finishTime  || hw.deadline || '',
     teacherName: hw.teacherName  || hw.teacher     || '',
     description: hw.homeworkContent || hw.content  || hw.description || '',
@@ -453,10 +465,10 @@ const TYPE_ICONS = {
   3: '🌐', // WebView
 };
 
+// 与 completeStatus 对应（0=未完成, 1=已提交）
 const STATUS_LABELS = {
   0: '待完成',
   1: '已提交',
-  2: '已批改',
 };
 
 /**
@@ -599,7 +611,7 @@ function buildH5Url(hw, token) {
 
   if (hwType === 114 || hwType === 115) {
     // 智作文专属路由
-    path = `/views/index.html#/wisdom-essay-answer?hwId=${hw.hwId}&classId=${hw.classId}&hwType=${hwType}&hwStateCode=${hw.status}&stuHwId=${hw.id}`;
+    path = `/views/index.html#/wisdom-essay-answer?hwId=${hw.hwId}&classId=${hw.classId}&hwType=${hwType}&hwStateCode=${hw.stateCode !== undefined ? hw.stateCode : hw.status}&stuHwId=${hw.id}`;
   } else {
     // 通用答题卡/语音/打卡
     path = `/views/exercises-work/exercises-work-home.html#/?hwId=${hw.hwId}&stuHwId=${hw.id}&hwType=${hwType}&studentId=${hw.studentId}&classId=${hw.classId}`;
