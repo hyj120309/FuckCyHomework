@@ -129,13 +129,24 @@ async function showBatchSpeechScreen() {
             title:      picked.length + ' 份新语音作业',
             batchCount: picked.length,
           },
-          function onParams(vals) {
+          async function onParams(vals) {
+            // 填了录音就先解析一次（自动模式会先上传），N 份共用同一个地址
+            let audioPath = null;
+            if (vals.audioPath) {
+              audioPath = await resolveAudioInput(
+                vals.audioPath,
+                (picked[0] && picked[0].hwId) || 'batch'
+              );
+              if (!audioPath) { askParams(); return; }
+            }
+            const v = Object.assign({}, vals, { audioPath: audioPath });
+
             // 提交前再确认一次，避免按错直接跑 N 份
             ui.showBatchConfirm(
               picked.length,
-              vals,
+              v,
               async function () {
-                await runBatchSubmit(picked, vals);
+                await runBatchSubmit(picked, v);
               },
               askParams,
               showMainMenuScreen
@@ -191,6 +202,7 @@ async function runBatchSubmit(list, vals) {
         const built = homework.buildBulkSpokenAnswers(detail, {
           score:        vals.score,
           accuracyRate: vals.accuracyRate,
+          audioPath:    vals.audioPath || null,
         });
 
         if (!built.answers || built.answers.length === 0) {
@@ -485,6 +497,46 @@ async function showHomeworkDetailScreen(hwItem) {
   );
 }
 
+// ─── resolveAudioInput ────────────────────────────────────────────────────────
+/**
+ * 把用户填的「录音文件/链接」解析成可直接提交的地址。
+ *   手动模式：原样返回 http(s) 链接
+ *   自动模式：本地文件先上传到 cystorage，返回上传后的 URL
+ * 解析失败返回 null（调用方留在输入页让用户改）。
+ */
+async function resolveAudioInput(input, hwId) {
+  const value = (input || '').trim();
+  if (!value) return null;
+
+  const mode = auth.getPreference('uploadMode', 'auto');
+
+  if (mode === 'manual') {
+    if (!/^https?:\/\//i.test(value)) {
+      ui.showNotification('录音链接需以 http:// 或 https:// 开头', 'error');
+      return null;
+    }
+    return value;
+  }
+
+  if (!fs.existsSync(value)) {
+    ui.showNotification('录音文件不存在: ' + value, 'error');
+    return null;
+  }
+
+  const loader = ui.showLoading('上传录音文件...');
+  let url = null;
+  try {
+    url = await speech.uploadAudioFile(state.token, state.cookies, value, hwId || 'speech');
+  } catch (_) {}
+  loader.hide();
+
+  if (!url) {
+    ui.showNotification('录音上传失败', 'error');
+    return null;
+  }
+  return url;
+}
+
 // ─── handleHomeworkAction ─────────────────────────────────────────────────────
 async function handleHomeworkAction(action, hw) {
   switch (action) {
@@ -570,6 +622,9 @@ async function handleHomeworkAction(action, hw) {
         },
         function onCancel() {
           showHomeworkDetailScreen(hw);
+        },
+        function prepareAudio(input) {
+          return resolveAudioInput(input, hw.hwId);
         }
       );
       break;

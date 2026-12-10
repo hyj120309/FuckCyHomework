@@ -990,13 +990,16 @@ function clampRate(v, dflt) {
  * 这样正确率既准确又看起来自然。
  *
  * @param {object} speechDetail
- * @param {object} opts - { score: 0-100, accuracyRate: 0-1 或 0-100 }
+ * @param {object} opts - { score, accuracyRate, audioPath }
+ *   audioPath: 所有朗读/跟读题共用的录音地址（已上传的 URL），
+ *              不传则不带录音附件；判对错题永远不带录音。
  * @returns {{ answers: Array, stats: object }}
  */
 function buildBulkSpokenAnswers(speechDetail, opts) {
   const o = opts || {};
   const score = clampScore(o.score, 100);
   const rate  = clampRate(o.accuracyRate, 1);
+  const sharedAudio = o.audioPath || null;
 
   const entries = [];
   const cats = (speechDetail && speechDetail.hwSpokenCategoryList) || [];
@@ -1044,7 +1047,7 @@ function buildBulkSpokenAnswers(speechDetail, opts) {
       answerType:            q.answerType,
       categoryType:          e.categoryType,
       score:                 manual ? (isOk ? 100 : 0) : score,
-      audioPath:             null,
+      audioPath:             manual ? null : sharedAudio,
       studentAnswer:         manual && isOk ? (q.answer || '') : '',
       questionContent:       q.kind === 'word' ? (q.wordName || '') : (q.title || ''),
     };

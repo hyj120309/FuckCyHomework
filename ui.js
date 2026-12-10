@@ -2,6 +2,13 @@
 
 const blessed = require('blessed');
 const homework = require('./homework');
+const auth = require('./auth');
+
+/** 当前上传方式：true = 手动（直接填链接），false = 自动（本地文件先上传） */
+function isManualUpload() {
+  try { return auth.getPreference('uploadMode', 'auto') === 'manual'; }
+  catch (_) { return false; }
+}
 
 let screen = null;
 
@@ -2022,15 +2029,16 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
       });
 
       const promptTop = 2 + infoH + 1;
+      const manual = isManualUpload();
       blessed.text({
         parent: screen, top: promptTop, left: 2,
-        content: '录音文件路径 (留空=不上传):',
+        content: manual ? '录音文件链接 (留空=不上传):' : '录音文件路径 (留空=不上传):',
         style: { fg: 'white' },
       });
 
       const pathInput = makeLineInput({
         top: promptTop + 1, left: 2, width: Math.max(30, screen.width - 8),
-        placeholder: '留空表示不上传录音',
+        placeholder: manual ? '留空表示不上传录音，可填 http(s) 链接' : '留空表示不上传录音',
         maxLen: 200,
         filter: function (ch) { return ch >= ' ' && ch !== '\x7f'; },
       });
@@ -2042,7 +2050,7 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
       });
       blessed.box({
         parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-        content: '  录音文件路径留空则不带录音提交',
+        content: manual ? '  录音文件链接留空则不带录音提交' : '  录音文件路径留空则不带录音提交',
         style: { fg: 'black', bg: 'blue' },
       });
 
@@ -2302,7 +2310,7 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
  * @param {function} onSubmit(answers)
  * @param {function} onCancel
  */
-function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel) {
+function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel, prepareAudio) {
   if (!speechDetail) { if (onCancel) onCancel(); return; }
 
   const stats = homework.summarizeSpokenQuestions(speechDetail);
@@ -2327,11 +2335,25 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel) {
         skipped: stats.skipped,
       },
       function (vals) {
-        const built = homework.buildBulkSpokenAnswers(speechDetail, {
-          score:        vals.score,
-          accuracyRate: vals.accuracyRate,
-        });
-        confirmAndSubmit(built, vals);
+        // 用户填了录音：先交给调用方解析成可直接提交的地址
+        // （手动模式原样返回链接；自动模式先把本地文件传上去）
+        function buildAndConfirm(audioPath) {
+          const built = homework.buildBulkSpokenAnswers(speechDetail, {
+            score:        vals.score,
+            accuracyRate: vals.accuracyRate,
+            audioPath:    audioPath || null,
+          });
+          confirmAndSubmit(built, vals, audioPath);
+        }
+
+        if (vals.audioPath && prepareAudio) {
+          Promise.resolve(prepareAudio(vals.audioPath)).then(function (resolved) {
+            if (!resolved) return;      // 解析失败：停在输入页让用户改
+            buildAndConfirm(resolved);
+          }).catch(function () {});
+          return;
+        }
+        buildAndConfirm(vals.audioPath || null);
       },
       function () {
         if (onCancel) onCancel();
@@ -2339,7 +2361,7 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel) {
     );
   }
 
-  function confirmAndSubmit(built, vals) {
+  function confirmAndSubmit(built, vals, audioPath) {
     clearScreen();
 
     const st = built.stats;
@@ -2369,10 +2391,15 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel) {
       lines.push('{bold}判对错题:{/bold}  无');
     }
     if (st.total === 0) lines.push('{red-fg}没有可提交的题目{/red-fg}');
+    if (audioPath) {
+      lines.push('{bold}录音附件:{/bold}  全部朗读/跟读题共用同一个  ' + audioPath);
+    } else {
+      lines.push('{bold}录音附件:{/bold}  {gray-fg}不附带{/gray-fg}');
+    }
     lines.push('{bold}合计提交:{/bold}  ' + st.total + ' 题');
 
     blessed.box({
-      parent: screen, top: 2, left: 1, width: '100%-2', height: 11,
+      parent: screen, top: 2, left: 1, width: '100%-2', height: 12,
       border: { type: 'line' },
       label: ' 即将提交 ',
       tags: true,
@@ -2462,6 +2489,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   let field      = 'score';
   let scoreBuf   = '';
   let rateBuf    = '';
+  let audioBuf   = '';        // 录音文件路径/链接：所有朗读题共用同一个
   let hintMsg    = '';
   let hintKind   = 'error';   // 'error' | 'warn'
   // 初始化为当前时间：从上一页按 Enter 进入本页时，同一个 \r 会被
@@ -2515,27 +2543,31 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     parent: wrap, top: 9, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'white' },
   });
-  const hintLine = blessed.box({
+  const audioLine = blessed.box({
     parent: wrap, top: 11, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'white' },
   });
-  const preview = blessed.box({
+  const hintLine = blessed.box({
     parent: wrap, top: 13, left: 2, width: W - 6, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+  const preview = blessed.box({
+    parent: wrap, top: 15, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'cyan' },
   });
 
   blessed.box({
     parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
     content: HAS_JUDGE
-      ? '  Tab 切换   Enter 下一步 / 提交   Backspace 删除   ESC 取消'
-      : '  Enter 提交   Backspace 删除   ESC 取消',
+      ? '  Tab 切换字段   Enter 下一步 / 提交   Backspace 删除   ESC 取消'
+      : '  Tab 切换字段   Enter 下一步 / 提交   Backspace 删除   ESC 取消',
     style: { fg: 'black', bg: 'blue' },
   });
   blessed.box({
     parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
     content: isBatch
-      ? '  分数不做范围校验，超出 0-100 会先向你确认；提交过程中请勿关闭'
-      : '  分数不做范围校验，超出 0-100 会先向你确认',
+      ? '  录音可留空；填一个文件/链接后所有题目共用它。提交过程中请勿关闭'
+      : '  录音可留空；填一个文件/链接后所有题目共用它',
     style: { fg: 'black', bg: 'blue' },
   });
 
@@ -2588,6 +2620,21 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     } else {
       rateLine.setContent(
         '判断题正确率 (%):  {gray-fg}' + (rateBuf === '' ? '默认 100' : rateBuf) + '{/gray-fg}'
+      );
+    }
+
+    // 录音行
+    const audioLabel = isManualUpload()
+      ? '录音文件链接 (留空=不附带):  '
+      : '录音文件路径 (留空=不附带):  ';
+    if (field === 'audio') {
+      audioLine.setContent(
+        audioLabel + cursorBg + (audioBuf || '') + ' {/white-fg}{/black-bg}' +
+        (audioBuf === '' ? ' {gray-fg}不附带录音{/gray-fg}' : '')
+      );
+    } else {
+      audioLine.setContent(
+        audioLabel + '{gray-fg}' + (audioBuf === '' ? '不附带录音' : audioBuf) + '{/gray-fg}'
       );
     }
 
@@ -2744,6 +2791,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
       accuracyRate:   (HAS_JUDGE && rateVal() !== null) ? rateVal() : 1,
       scoreOutOfRange: (s !== null && (s < 0 || s > 100)),
       batch:           isBatch,
+      audioPath:       audioBuf.trim() || null,
     };
     if (onConfirm) onConfirm(out);
   }
@@ -2781,7 +2829,9 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     if (confirming) return;   // 弹窗期间由 list 自己处理
 
     if (name === 'tab') {
-      if (HAS_JUDGE) field = field === 'score' ? 'rate' : 'score';
+      const order = HAS_JUDGE ? ['score', 'rate', 'audio'] : ['score', 'audio'];
+      const i = order.indexOf(field);
+      field = order[(i + 1) % order.length];
       hintMsg = '';
       render();
       return;
@@ -2808,14 +2858,39 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
         render();
         return;
       }
+      if (field === 'rate') {
+        if (rateBuf !== '' && rateVal() === null) {
+          rateBuf = '';
+          hintMsg = '正确率必须是 0-100 的数字';
+          hintKind = 'error';
+          render();
+          return;
+        }
+        hintMsg = '';
+        field = 'audio';
+        render();
+        return;
+      }
       finish();
       return;
     }
     if (name === 'backspace') {
-      if (field === 'score') { scoreBuf = scoreBuf.slice(0, -1); }
-      else                   { rateBuf  = rateBuf.slice(0, -1);  }
+      if (field === 'score')      { scoreBuf = scoreBuf.slice(0, -1); }
+      else if (field === 'rate')  { rateBuf  = rateBuf.slice(0, -1);  }
+      else                        { audioBuf = audioBuf.slice(0, -1); }
       hintMsg = '';
       render();
+      return;
+    }
+
+    // 录音字段：任意可打印字符
+    if (field === 'audio') {
+      if (ch && ch >= ' ' && ch !== '\x7f') {
+        if (audioBuf.length >= 200) return;
+        audioBuf += ch;
+        hintMsg = '';
+        render();
+      }
       return;
     }
 
@@ -3160,6 +3235,13 @@ function showBatchConfirm(count, vals, onConfirm, onBack, onCancel) {
     (scoreOOR ? '{yellow-fg}' : '') + st.score + (scoreOOR ? '{/yellow-fg}' : '') + '{/bold} 分' +
     (scoreOOR ? '  {red-fg}(超出 0-100，服务端可能拒收){/red-fg}' : ''));
   lines.push('  每份的判对错题    →  正确率 {bold}' + Math.round(rate * 100) + '%{/bold}');
+  const audioPath = st.audioPath || null;
+  const audioShort = audioPath
+    ? (audioPath.length > 42 ? audioPath.slice(0, 39) + '...' : audioPath)
+    : '';
+  lines.push('  录音附件          →  ' +
+    (audioPath ? '{green-fg}全部朗读题共用{/green-fg}  ' + audioShort
+               : '{gray-fg}不附带{/gray-fg}'));
   lines.push('');
   lines.push('{yellow-fg}  提交过程中无法中断，请确认参数无误。{/yellow-fg}');
 
