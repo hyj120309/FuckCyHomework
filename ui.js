@@ -8,9 +8,104 @@ let screen = null;
 // 当前显示中的通知，切屏时由 clearScreen 一并清掉
 let activeNotification = null;
 
+// ── blessed 补丁 ─────────────────────────────────────────────
+//
+// blessed 自带的宽度表把 emoji 当成 1 列，而现代终端渲染 2 列。
+// 差 1 列会让整行右移，撞到容器边界时终端自动换行 → 屏幕滚动，
+// blessed 的绝对坐标随之错位，重绘覆盖不全就留下上一帧的残影
+// （表现为「账号设设置」这种多出来的字）。
+//
+// 这里按 Unicode 的 Emoji_Presentation 规则补上宽度判断。
+// 只处理「默认就是 emoji 呈现」的码点；✓ ✗ 这类文本符号不受影响。
+
+const EMOJI_WIDE_RANGES = [
+  [0x231A, 0x231B], [0x23E9, 0x23EC], [0x23F0, 0x23F0], [0x23F3, 0x23F3],
+  [0x25FD, 0x25FE], [0x2614, 0x2615], [0x2648, 0x2653], [0x267F, 0x267F],
+  [0x2693, 0x2693], [0x26A1, 0x26A1], [0x26AA, 0x26AB], [0x26BD, 0x26BE],
+  [0x26C4, 0x26C5], [0x26CE, 0x26CE], [0x26D4, 0x26D4], [0x26EA, 0x26EA],
+  [0x26F2, 0x26F3], [0x26F5, 0x26F5], [0x26FA, 0x26FA], [0x26FD, 0x26FD],
+  [0x2705, 0x2705], [0x270A, 0x270B], [0x2728, 0x2728], [0x274C, 0x274C],
+  [0x274E, 0x274E], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797],
+  [0x27B0, 0x27B0], [0x27BF, 0x27BF], [0x2B1B, 0x2B1C], [0x2B50, 0x2B50],
+  [0x2B55, 0x2B55],
+  [0x1F004, 0x1F004], [0x1F0CF, 0x1F0CF],
+  [0x1F300, 0x1F320], [0x1F32D, 0x1F335], [0x1F337, 0x1F37C],
+  [0x1F37E, 0x1F393], [0x1F3A0, 0x1F3CA], [0x1F3CF, 0x1F3D3],
+  [0x1F3E0, 0x1F3F0], [0x1F3F4, 0x1F3F4], [0x1F3F8, 0x1F43E],
+  [0x1F440, 0x1F440], [0x1F442, 0x1F4FC], [0x1F4FF, 0x1F53D],
+  [0x1F54B, 0x1F54E], [0x1F550, 0x1F567], [0x1F57A, 0x1F57A],
+  [0x1F595, 0x1F596], [0x1F5A4, 0x1F5A4], [0x1F5FB, 0x1F64F],
+  [0x1F680, 0x1F6C5], [0x1F6CC, 0x1F6CC], [0x1F6D0, 0x1F6D2],
+  [0x1F6D5, 0x1F6D7], [0x1F6EB, 0x1F6EC], [0x1F6F4, 0x1F6FC],
+  [0x1F7E0, 0x1F7EB], [0x1F90C, 0x1F93A], [0x1F93C, 0x1F945],
+  [0x1F947, 0x1F9FF], [0x1FA70, 0x1FAFF],
+];
+
+function isEmojiPresentation(cp) {
+  for (let i = 0; i < EMOJI_WIDE_RANGES.length; i++) {
+    const r = EMOJI_WIDE_RANGES[i];
+    if (cp >= r[0] && cp <= r[1]) return true;
+  }
+  return false;
+}
+
+/**
+ * 给 blessed 的宽度函数打补丁。
+ * 必须在创建 screen 之前调用 —— screen/element/helpers 都持有
+ * 同一个 unicode 模块实例，改一次全局生效。
+ */
+function patchBlessedWidth() {
+  const unicode = require('blessed/lib/unicode');
+  if (unicode.__emojiPatched) return;
+  unicode.__emojiPatched = true;
+
+  const origCharWidth = unicode.charWidth;
+
+  unicode.charWidth = function (str, i) {
+    const cp = typeof str !== 'number'
+      ? unicode.codePointAt(str, i || 0)
+      : str;
+
+    // 变体选择符本身不占列
+    if (cp === 0xFE0F || cp === 0xFE0E) return 0;
+
+    // 紧跟 U+FE0F 的字符会切换成 emoji 呈现，占 2 列
+    // （例如 ⚙ U+2699 默认是文本呈现，⚙️ = U+2699 U+FE0F 才是 2 列）
+    if (typeof str !== 'number') {
+      const next = unicode.codePointAt(str, (i || 0) + (cp > 0xFFFF ? 2 : 1));
+      if (next === 0xFE0F) return 2;
+    }
+
+    if (isEmojiPresentation(cp)) return 2;
+
+    return origCharWidth(str, i);
+  };
+}
+
+patchBlessedWidth();
+
 // ─────────────────────────────────────────────
 // init / destroy
 // ─────────────────────────────────────────────
+
+/**
+ * 按终端能力决定边框字符来源。
+ *
+ * blessed 只要 terminfo 里声明了 enter_alt_charset_mode 就会用 ACS
+ * （发送 ESC(0 进入、把 ┌─┐ 换成 l q k 这些字母）。
+ *
+ * 但它的 ACS 状态只在 draw() 结束时才关闭（ESC(B），换行时只发 SGR
+ * 复位就跳下一行。终端只要在换行/复位时把字符集状态丢了，后面的
+ * 边框字母就会原样显示出来 —— 就是截图里那种 lq、x、m…j。
+ *
+ * ncurses 的做法是：终端声明支持 UTF-8 时根本不用 ACS，直接输出
+ * Unicode 制表符。这里照做 —— 不支持 UTF-8 的终端仍然保留 ACS。
+ */
+function patchAcsForUtf8(scr) {
+  const tput = scr.tput;
+  if (!tput || !tput.unicode) return;   // 不支持 UTF-8：保持 ACS
+  if (tput.strings) tput.strings.enter_alt_charset_mode = undefined;
+}
 
 function init() {
   screen = blessed.screen({
@@ -22,6 +117,8 @@ function init() {
     title: '智学网学生端',
     dockBorders: true,
   });
+
+  patchAcsForUtf8(screen);
 
   screen.key(['C-c'], function () {
     screen.destroy();
