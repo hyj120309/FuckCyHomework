@@ -297,7 +297,14 @@ async function showAccountSelectScreen(isStartup) {
         await ui.showNotificationAndWait('登录成功！', 'success');
         showMainMenuScreen();
       } else {
-        ui.showNotification('登录失败: ' + (error ? error.message : '未知错误'), 'error');
+        // 必须等提示显示完再切屏：showAccountSelectScreen 里的
+        // clearScreen() 会立刻把刚弹出的通知一起清掉，
+        // 用户只会看到「闪回选择账户页」而看不到失败原因。
+        await ui.showNotificationAndWait(
+          '登录失败: ' + (error ? error.message : '未知错误'),
+          'error',
+          3000
+        );
         showAccountSelectScreen(isStartup);
       }
     },

@@ -23,7 +23,9 @@ const RSA_MODULUS_HEX =
 const RSA_EXPONENT_HEX = '010001';
 
 // ─── Config helpers ───────────────────────────────────────────────────────────
-const CONFIG_PATH = path.join(__dirname, 'config.json');
+// 允许用 ZHIXUE_CONFIG 指定配置文件路径：测试脚本必须指向临时文件，
+// 否则会覆盖真实账号数据（曾经踩过：测试账号的假密码写进了真实配置）。
+const CONFIG_PATH = process.env.ZHIXUE_CONFIG || path.join(__dirname, 'config.json');
 
 function getConfig() {
   try {
@@ -774,7 +776,10 @@ async function autoLogin(username) {
   if (account && account.username && account.password) {
     return login(account.username, account.password);
   }
-  throw new Error('No account selected. Please login first.');
+  if (account && account.username) {
+    throw new Error('该账号没有可用的登录凭证，请用「＋ 新增账户」重新登录');
+  }
+  throw new Error('未选择账号，请先登录');
 }
 
 // ─── Exports ─────────────────────────────────────────────────────────────────
