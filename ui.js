@@ -564,10 +564,8 @@ function showLoginScreen(onLogin) {
     doLogin();
   });
 
-  loginButton.key(['enter'], function () {
-    doLogin();
-  });
-
+  // blessed Button 在 Enter/空格按下时会自动触发 'press'，
+  // 只绑 press，避免一次回车触发两次 doLogin
   loginButton.on('press', function () {
     doLogin();
   });
@@ -1150,11 +1148,28 @@ function showInputPopup(title, prompt, onConfirm, onCancel) {
 
   let done = false;
   const enterGuard = makeEnterGuard();
+  let lastSubmitAt = 0;
 
+  /**
+   * 注意：submit() 不再急切移除 keypress 监听。
+   *
+   * 原实现一进 onConfirm 就把监听摘掉，如果 onConfirm 里只弹了
+   * 一个「文件不存在/链接非法」的错误提示就 return（不切屏），
+   * 弹窗还留在屏上但任何按键——包括 ESC——都没人处理了，
+   * 用户会被困死在弹窗里只能杀进程。
+   *
+   * 现在改为：
+   *  · 校验失败留在弹窗 → 还能改输入、重新提交、ESC 取消；
+   *  · 成功提交 → onConfirm 内部切屏，clearScreen() 会清掉所有
+   *    screen 级 keypress/key * 监听（含本弹窗），无泄漏。
+   */
   function submit() {
     if (done) return;
-    done = true;
-    screen.removeListener('keypress', onKeypress);
+    const now = Date.now();
+    // 同一次 \r 会被 blessed 派发成 enter + return 两次，
+    // 300ms 内的第二次派发忽略（手动重提间隔远大于此）
+    if (now - lastSubmitAt < 300) return;
+    lastSubmitAt = now;
     const val = input.getValue();
     if (onConfirm) onConfirm(val);
   }
@@ -1372,7 +1387,7 @@ function showSettings(config, onSave, onBack) {
     top: 'center',
     left: 'center',
     width: 52,
-    height: 16,
+    height: 17,
     border: { type: 'line' },
     label: ' 账号设置 ',
     style: { border: { fg: 'cyan' } },
@@ -1434,9 +1449,47 @@ function showSettings(config, onSave, onBack) {
     },
   });
 
-  const saveButton = blessed.button({
+  // 上传方式偏好：auto=自动上传（本地文件先传 cyststorage）
+  //               manual=手动上传（直接填文件链接）
+  let uploadMode = cfg.uploadMode === 'manual' ? 'manual' : 'auto';
+  const MODE_LABEL = { auto: '自动上传', manual: '手动上传' };
+
+  blessed.text({
     parent: box,
     top: 9,
+    left: 2,
+    content: '上传方式:',
+    style: { fg: 'white' },
+  });
+
+  const modeToggle = blessed.box({
+    parent: box,
+    top: 9,
+    left: 12,
+    width: 16,
+    height: 1,
+    tags: true,
+    content: ' ‹ ' + MODE_LABEL[uploadMode] + ' › ',
+    style: {
+      fg: 'white',
+      bg: 'blue',
+      focus: { bg: 'magenta', bold: true },
+    },
+  });
+
+  function renderMode() {
+    modeToggle.setContent(' ‹ ' + MODE_LABEL[uploadMode] + ' › ');
+    screen.render();
+  }
+
+  function toggleMode() {
+    uploadMode = uploadMode === 'auto' ? 'manual' : 'auto';
+    renderMode();
+  }
+
+  const saveButton = blessed.button({
+    parent: box,
+    top: 11,
     left: 'center',
     width: 12,
     height: 1,
@@ -1451,7 +1504,7 @@ function showSettings(config, onSave, onBack) {
 
   const statusText = blessed.text({
     parent: box,
-    top: 11,
+    top: 13,
     left: 2,
     content: '',
     style: { fg: 'white' },
@@ -1459,9 +1512,9 @@ function showSettings(config, onSave, onBack) {
 
   blessed.text({
     parent: box,
-    top: 13,
+    top: 15,
     left: 2,
-    content: 'Tab 切换  Enter 保存  ESC 返回',
+    content: 'Tab 切换焦点  ←→ 改上传方式  Enter 保存  ESC 返回',
     style: { fg: 'gray' },
   });
 
@@ -1472,10 +1525,10 @@ function showSettings(config, onSave, onBack) {
     statusText.setContent('保存中...');
     screen.render();
     screen.unkey(['escape'], escHandler);
-    if (onSave) onSave({ username, password });
+    if (onSave) onSave({ username, password, uploadMode });
   }
 
-  const focusOrder = [newUsernameInput, newPasswordInput, saveButton];
+  const focusOrder = [newUsernameInput, newPasswordInput, modeToggle, saveButton];
   let focusIdx = 0;
 
   function nextFocus() {
@@ -1491,11 +1544,15 @@ function showSettings(config, onSave, onBack) {
   // Tab 绑在控件上：textbox 聚焦时 grabKeys=true，screen 级 Tab 不会触发
   newUsernameInput.key(['tab'], function () { nextFocus(); });
   newPasswordInput.key(['tab'], function () { nextFocus(); });
+  modeToggle.key(['tab'], function () { nextFocus(); });
+  // 左右键 / Enter / 空格在切换器上直接切换模式
+  modeToggle.key(['left', 'right', 'enter', 'return', 'space'], function () { toggleMode(); });
   saveButton.key(['tab'], function () { nextFocus(); });
 
   newUsernameInput.key(['enter'], function () { nextFocus(); });
   newPasswordInput.key(['enter'], function () { doSave(); });
-  saveButton.key(['enter'], function () { doSave(); });
+  // 注意：blessed Button 在 Enter/空格按下时会自动触发 'press'，
+  // 这里只绑 press，避免一次回车触发两次 doSave（双重保存+双重通知）
   saveButton.on('press', function () { doSave(); });
 
   function escHandler() {

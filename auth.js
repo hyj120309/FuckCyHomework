@@ -128,6 +128,26 @@ function removeAccount(username) {
   saveConfig(cfg);
 }
 
+// ─── Global preferences ───────────────────────────────────────────────────────
+// 存在 config.json 顶层的 `prefs` 对象里，与账号数据分离：
+// 账号切换/删除不应影响用户的全局偏好。
+
+/** Read a preference value; returns defaultValue when unset. */
+function getPreference(key, defaultValue) {
+  const cfg = getConfig();
+  const prefs = cfg && typeof cfg.prefs === 'object' && cfg.prefs ? cfg.prefs : {};
+  const v = prefs[key];
+  return v === undefined || v === null ? defaultValue : v;
+}
+
+/** Write a preference value and persist immediately. */
+function setPreference(key, value) {
+  const cfg = getConfig();
+  if (!cfg.prefs || typeof cfg.prefs !== 'object') cfg.prefs = {};
+  cfg.prefs[key] = value;
+  saveConfig(cfg);
+}
+
 // ─── Device ID ────────────────────────────────────────────────────────────────
 function generateDeviceId() {
   const h = () => crypto.randomBytes(8).toString('hex');
@@ -770,6 +790,8 @@ module.exports = {
   setCurrentUsername,
   addOrUpdateAccount,
   removeAccount,
+  getPreference,
+  setPreference,
   generateAuthToken,
   makeCasHeaders,
   generateShieldSign,

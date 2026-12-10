@@ -66,6 +66,9 @@ module.exports = {
   startup,
   showBatchSpeechScreen,
   runBatchSubmit,
+  // 供测试脚本直接驱动流程使用
+  showMainMenuScreen,
+  showHomeworkDetailScreen,
 };
 
 // ─── showBatchSpeechScreen ────────────────────────────────────────────────────
@@ -339,8 +342,7 @@ async function showSubjectFilterScreen() {
     },
     function onBack() {
       showMainMenuScreen();
-    },
-    status
+    }
   );
 }
 
@@ -599,6 +601,74 @@ async function handleHomeworkAction(action, hw) {
     }
 
     case '上传打卡文件': {
+      // 上传方式偏好：auto=本地文件先传 cyststorage，manual=直接填文件链接
+      const uploadMode = auth.getPreference('uploadMode', 'auto');
+
+      // 两种模式共用提交逻辑；resList 结构一致。
+      // submitting 重入保护：弹窗监听在提交期间仍存活，
+      // 上传/提交进行中再按 Enter 不能触发第二次提交。
+      let submitting = false;
+      async function submitCheckin(resList) {
+        if (submitting) return;
+        submitting = true;
+        const submitLoader = ui.showLoading('提交打卡中...');
+        let result = null;
+        try { result = await homework.submitHomework(state.token, state.cookies, hw, { resList }); } catch (_) {}
+        submitLoader.hide();
+        submitting = false;
+
+        if (result && result.success) {
+          await ui.showNotificationAndWait('打卡提交成功！', 'success');
+          showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+        } else {
+          ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
+        }
+      }
+
+      // 从链接尾部推断资源类型；推断不出按「其他」处理
+      function resMetaFromUrl(url) {
+        const clean   = url.split('?')[0].split('#')[0];
+        const ext     = path.extname(clean).toLowerCase().slice(1);
+        const isAudio = ['mp3', 'wav', 'aac', 'm4a', 'ogg'].includes(ext);
+        const isImage = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].includes(ext);
+        let name = '';
+        try { name = decodeURIComponent(path.basename(clean)); } catch (_) { name = path.basename(clean); }
+        return {
+          ext,
+          resourceType: isAudio ? 2 : (isImage ? 1 : 3),
+          resourceName: name || ('file.' + (ext || 'dat')),
+        };
+      }
+
+      if (uploadMode === 'manual') {
+        ui.showInputPopup(
+          '上传打卡文件',
+          '输入文件链接（http/https URL）:',
+          async function(url) {
+            url = (url || '').trim();
+            if (!url) { ui.showNotification('未输入链接', 'error'); return; }
+            if (!/^https?:\/\//i.test(url)) {
+              ui.showNotification('链接需以 http:// 或 https:// 开头', 'error');
+              return;
+            }
+
+            const meta = resMetaFromUrl(url);
+            await submitCheckin([{
+              resourceId:       '',
+              resourceName:     meta.resourceName,
+              resourcePath:     url,
+              resExtensionName: meta.ext,
+              resourceType:     meta.resourceType,
+              sortOrder:        0,
+              totalTime:        0,
+              questionId:       '',
+            }]);
+          },
+          () => showHomeworkDetailScreen(hw)
+        );
+        break;
+      }
+
       ui.showInputPopup(
         '上传打卡文件',
         '输入本地文件路径（mp3/jpg/png）:',
@@ -628,8 +698,7 @@ async function handleHomeworkAction(action, hw) {
             return;
           }
 
-          const submitLoader = ui.showLoading('提交打卡中...');
-          const resList = [{
+          await submitCheckin([{
             resourceId:       '',
             resourceName:     path.basename(filePath),
             resourcePath:     uploadedUrl,
@@ -638,17 +707,7 @@ async function handleHomeworkAction(action, hw) {
             sortOrder:        0,
             totalTime:        0,
             questionId:       '',
-          }];
-          let result = null;
-          try { result = await homework.submitHomework(state.token, state.cookies, hw, { resList }); } catch (_) {}
-          submitLoader.hide();
-
-          if (result && result.success) {
-            await ui.showNotificationAndWait('打卡提交成功！', 'success');
-            showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
-          } else {
-            ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
-          }
+          }]);
         },
         () => showHomeworkDetailScreen(hw)
       );
@@ -690,8 +749,14 @@ function showSettingsScreen() {
   const account = auth.getCurrentAccount() || {};
 
   ui.showSettings(
-    account,
+    Object.assign({}, account, {
+      uploadMode: auth.getPreference('uploadMode', 'auto'),
+    }),
     async function onSave(newConfig) {
+      // 偏好先落盘：用户名校验失败也不该丢掉已改的上传方式
+      const uploadMode = newConfig.uploadMode === 'manual' ? 'manual' : 'auto';
+      auth.setPreference('uploadMode', uploadMode);
+
       const username = (newConfig.username || account.username || '').trim();
       const password = newConfig.password || account.password || '';
       if (!username) {
