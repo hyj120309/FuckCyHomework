@@ -848,14 +848,14 @@ function showSubjectFilter(subjects, onSelect, onBack) {
 // showAccountSelect
 // ─────────────────────────────────────────────
 
-function showAccountSelect(accounts, currentUsername, onSelect, onAddNew, onBack) {
+function showAccountSelect(accounts, currentUsername, onSelect, onAddNew, onBack, onDelete) {
   clearScreen();
 
   const accountItems = (accounts || []).map(function (a) {
     const name = (a.userInfo && a.userInfo.name) || '';
     const label = (a.username === currentUsername ? '★ ' : '  ') +
       a.username + (name ? ' (' + name + ')' : '');
-    return { username: a.username, label };
+    return { username: a.username, name, label };
   });
   const labels = accountItems.map(function (i) { return i.label; }).concat(['＋ 新增账户']);
 
@@ -878,6 +878,16 @@ function showAccountSelect(accounts, currentUsername, onSelect, onAddNew, onBack
     },
   });
 
+  blessed.text({
+    parent: screen,
+    bottom: 0,
+    left: 0,
+    width: '100%',
+    height: 1,
+    content: '  ↑↓ 选择   Enter 登录/新增   D 删除   ESC 返回',
+    style: { fg: 'black', bg: 'blue' },
+  });
+
   listWidget.on('select', function (item, index) {
     if (index < accountItems.length) {
       onSelect(accountItems[index].username);
@@ -888,6 +898,29 @@ function showAccountSelect(accounts, currentUsername, onSelect, onAddNew, onBack
 
   listWidget.key(['escape'], function () {
     onBack();
+  });
+
+  // D 删除当前选中账户（「＋ 新增账户」行不可删）。
+  // onDelete 未传入时（老调用方）不启用该功能。
+  function rerender() {
+    showAccountSelect(accounts, currentUsername, onSelect, onAddNew, onBack, onDelete);
+  }
+
+  listWidget.key(['d', 'D'], function () {
+    if (!onDelete) return;
+    const idx = listWidget.selected;
+    if (idx < 0 || idx >= accountItems.length) return;
+    const item = accountItems[idx];
+    showConfirmDialog(
+      '删除账户',
+      [
+        '确定删除以下账户吗？',
+        '  ' + item.username + (item.name ? ' (' + item.name + ')' : ''),
+        '删除后需要重新登录才能使用。',
+      ],
+      function onYes() { onDelete(item.username); },
+      function onNo() { rerender(); }
+    );
   });
 
   listWidget.focus();
@@ -1194,6 +1227,111 @@ function showInputPopup(title, prompt, onConfirm, onCancel) {
   screen.on('keypress', onKeypress);
 
   input.focus();
+  screen.render();
+}
+
+// ─────────────────────────────────────────────
+// showConfirmDialog
+// ─────────────────────────────────────────────
+
+/**
+ * 通用确认弹窗。messageLines 为多行正文（字符串数组）。
+ * 默认焦点在「取消」上，需要 Tab 切到确认——防止手滑直接回车删掉。
+ * ESC 等同取消。
+ */
+function showConfirmDialog(title, messageLines, onYes, onNo) {
+  clearScreen();
+  const lines = Array.isArray(messageLines) ? messageLines : [String(messageLines || '')];
+
+  const box = blessed.box({
+    parent: screen,
+    top: 'center',
+    left: 'center',
+    width: Math.min(Math.max(44, (screen.width || 80) - 8), 60),
+    height: lines.length + 6,
+    border: { type: 'line' },
+    label: ' ' + (title || '确认') + ' ',
+    style: { border: { fg: 'yellow' } },
+  });
+
+  lines.forEach(function (l, i) {
+    blessed.text({
+      parent: box,
+      top: 1 + i,
+      left: 2,
+      content: l,
+      style: { fg: i === 0 ? 'white' : 'cyan' },
+    });
+  });
+
+  const half = Math.floor(box.width / 2);
+  const yesBtn = blessed.button({
+    parent: box,
+    top: lines.length + 2,
+    left: Math.max(2, half - 13),
+    width: 12,
+    height: 1,
+    content: ' 确认删除 ',
+    align: 'center',
+    style: {
+      fg: 'white',
+      bg: 'red',
+      focus: { bg: 'yellow', bold: true },
+    },
+  });
+  const noBtn = blessed.button({
+    parent: box,
+    top: lines.length + 2,
+    left: half + 2,
+    width: 8,
+    height: 1,
+    content: '  取消  ',
+    align: 'center',
+    style: {
+      fg: 'black',
+      bg: 'cyan',
+      focus: { bg: 'yellow', bold: true },
+    },
+  });
+
+  blessed.text({
+    parent: box,
+    top: lines.length + 4,
+    left: 2,
+    content: 'Tab 切换  Enter 确认  ESC 取消',
+    style: { fg: 'gray' },
+  });
+
+  let done = false;
+  const focusOrder = [noBtn, yesBtn];   // 默认焦点：取消
+  let focusIdx = 0;
+
+  function fire(isYes) {
+    if (done) return;
+    done = true;
+    screen.unkey(['escape'], escHandler);
+    if (isYes) { if (onYes) onYes(); } else { if (onNo) onNo(); }
+  }
+
+  function nextFocus() {
+    focusIdx = (focusIdx + 1) % focusOrder.length;
+    focusOrder[focusIdx].focus();
+    screen.render();
+  }
+
+  // 只绑 press：blessed Button 在 Enter/空格时自动触发 press，
+  // 再绑 key(['enter']) 会一次回车触发两次
+  yesBtn.on('press', function () { fire(true); });
+  noBtn.on('press', function () { fire(false); });
+  yesBtn.key(['tab'], nextFocus);
+  noBtn.key(['tab'], nextFocus);
+
+  function escHandler() {
+    fire(false);
+  }
+  screen.key(['escape'], escHandler);
+
+  focusOrder[focusIdx].focus();
   screen.render();
 }
 
@@ -3387,6 +3525,7 @@ module.exports = {
   showTextPopup,
   showRawText,
   showInputPopup,
+  showConfirmDialog,
   showLoading,
   showNotification,
   showNotificationAndWait,

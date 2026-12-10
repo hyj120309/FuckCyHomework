@@ -310,6 +310,16 @@ async function showAccountSelectScreen(isStartup) {
       } else {
         showMainMenuScreen();
       }
+    },
+    function onDelete(username) {
+      auth.removeAccount(username);
+      if (!auth.getAccounts().length) {
+        // 账号全删光了：回到登录页
+        showLoginUI();
+        return;
+      }
+      // removeAccount 已把 currentUsername 指到第一个剩余账号，刷新列表
+      showAccountSelectScreen(isStartup);
     }
   );
 }
