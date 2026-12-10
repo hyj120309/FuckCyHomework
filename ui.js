@@ -48,6 +48,25 @@ const EMOJI_WIDE_RANGES = [
   [0x1F947, 0x1F9FF], [0x1FA70, 0x1FAFF],
 ];
 
+// East Asian Width = Ambiguous 的符号：在中日韩字体里按 2 列渲染，
+// 但 blessed 的宽度表按 1 列算。差 1 列会让整行右移、顶掉右框线，
+// 重绘时还会覆盖掉相邻字符（账号列表里「（」消失、右框缺口就是这个）。
+const AMBIGUOUS_WIDE = {
+  0x2605: 1, // ★
+  0x2606: 1, // ☆
+  0x25CF: 1, // ●
+  0x25CB: 1, // ○
+  0x25C6: 1, // ◆
+  0x25C7: 1, // ◇
+  0x25A0: 1, // ■
+  0x25A1: 1, // □
+  0x25B2: 1, // ▲
+  0x25B3: 1, // △
+  0x25BC: 1, // ▼
+  0x25BD: 1, // ▽
+  0x203B: 1, // ※
+};
+
 function isEmojiPresentation(cp) {
   for (let i = 0; i < EMOJI_WIDE_RANGES.length; i++) {
     const r = EMOJI_WIDE_RANGES[i];
@@ -84,6 +103,7 @@ function patchBlessedWidth() {
     }
 
     if (isEmojiPresentation(cp)) return 2;
+    if (AMBIGUOUS_WIDE[cp]) return 2;
 
     return origCharWidth(str, i);
   };
@@ -857,7 +877,10 @@ function showAccountSelect(accounts, currentUsername, onSelect, onAddNew, onBack
 
   const accountItems = (accounts || []).map(function (a) {
     const name = (a.userInfo && a.userInfo.name) || '';
-    const label = (a.username === currentUsername ? '★ ' : '  ') +
+    // 用 ASCII 标记而不是 ★：★ 属于 East Asian Width=Ambiguous，
+    // 在 CJK 字体里按 2 列渲染、blessed 按 1 列算，整行会错位并顶掉右框线
+    // （表现为「（」消失、右边框缺口）。ASCII 字符宽度恒为 1，不会错位。
+    const label = (a.username === currentUsername ? '* ' : '  ') +
       a.username + (name ? ' (' + name + ')' : '');
     return { username: a.username, name, label };
   });
