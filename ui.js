@@ -54,7 +54,7 @@ const EMOJI_WIDE_RANGES = [
 const AMBIGUOUS_WIDE = {
   0x2605: 1, // ★
   0x2606: 1, // ☆
-  0x25CF: 1, // ●
+  0x25CF: 1, // -
   0x25CB: 1, // ○
   0x25C6: 1, // ◆
   0x25C7: 1, // ◇
@@ -325,20 +325,20 @@ function typeColor(type) {
 
 function typeLabel(hwType) {
   const map = {
-    6:   '🎤英语听说',
-    17:  '🎤中文听说',
-    110: '🎤新语音',
-    13:  '📷打卡(旧)',
-    107: '📷新打卡',
-    105: '📝答题卡',
-    100: '📝答题',
-    102: '📝答题',
-    114: '✍️中文作文',
-    115: '✍️英文作文',
-    111: '📄试卷',
-    116: '📚辅导',
+    6:   '英语听说',
+    17:  '中文听说',
+    110: '新语音',
+    13:  '打卡(旧)',
+    107: '新打卡',
+    105: '答题卡',
+    100: '答题',
+    102: '答题',
+    114: '中文作文',
+    115: '英文作文',
+    111: '试卷',
+    116: '辅导',
   };
-  return map[hwType] || '📋作业';
+  return map[hwType] || '作业';
 }
 
 /**
@@ -617,14 +617,14 @@ function showMainMenu(username, onSelect) {
   });
 
   const menuItems = [
-    '📚 查看所有作业',
-    '🔍 按科目筛选作业',
-    '⚡ 批量提交（新语音）',
-    '👤 个人信息',
-    '⚙️  账号设置',
-    '📤 文件上传测试',
-    '🔄 切换用户',
-    '🚪 退出',
+    '  查看所有作业',
+    '  按科目筛选作业',
+    '  批量提交（新语音）',
+    '  个人信息',
+    '  账号设置',
+    '  文件上传测试',
+    '  切换用户',
+    '  退出',
   ];
 
   const list = blessed.list({
@@ -1634,7 +1634,7 @@ function showSettings(config, onSave, onBack) {
     width: 16,
     height: 1,
     tags: true,
-    content: ' ‹ ' + MODE_LABEL[uploadMode] + ' › ',
+    content: ' < ' + MODE_LABEL[uploadMode] + ' > ',
     style: {
       fg: 'white',
       bg: 'blue',
@@ -1643,7 +1643,7 @@ function showSettings(config, onSave, onBack) {
   });
 
   function renderMode() {
-    modeToggle.setContent(' ‹ ' + MODE_LABEL[uploadMode] + ' › ');
+    modeToggle.setContent(' < ' + MODE_LABEL[uploadMode] + ' > ');
     screen.render();
   }
 
@@ -1672,7 +1672,7 @@ function showSettings(config, onSave, onBack) {
     width: 16,
     height: 1,
     tags: true,
-    content: ' ‹ ' + API_LABEL[submitApi] + ' › ',
+    content: ' < ' + API_LABEL[submitApi] + ' > ',
     style: {
       fg: 'white',
       bg: 'blue',
@@ -1681,7 +1681,7 @@ function showSettings(config, onSave, onBack) {
   });
 
   function renderApiMode() {
-    apiToggle.setContent(' ‹ ' + API_LABEL[submitApi] + ' › ');
+    apiToggle.setContent(' < ' + API_LABEL[submitApi] + ' > ');
     screen.render();
   }
 
@@ -2339,8 +2339,8 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
         vi: false,
         mouse: true,
         items: [
-          '  ✓ 确认提交  ',
-          '  ✗ 返回修改  ',
+          '  [Y] 确认提交  ',
+          '  [N] 返回修改  ',
         ],
         style: {
           border: { fg: 'cyan' },
@@ -2545,9 +2545,9 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel, prepareAudio) {
       label: ' 操作 ',
       keys: true, vi: false, mouse: true,
       items: [
-        '  ✓ 确认提交  ',
-        '  ✎ 重新输入分数/正确率  ',
-        '  ✗ 取消  ',
+        '  [Y] 确认提交  ',
+        '  [E] 重新输入分数/正确率  ',
+        '  [N] 取消  ',
       ],
       style: {
         border: { fg: 'yellow' },
@@ -2649,16 +2649,16 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   const summaryLines = isBatch
     ? [
         '{bold}将对 {/bold}{bold}{green-fg}' + batchCount + '{/green-fg}{/bold}{bold} 份新语音作业自动提交{/bold}',
-        '  {green-fg}●{/green-fg} 每份的计分/朗读题  →  统一填入分数',
-        '  {yellow-fg}●{/yellow-fg} 每份的判对错题    →  按正确率自动判对/错',
+        '  {green-fg}-{/green-fg} 每份的计分/朗读题  →  统一填入分数',
+        '  {yellow-fg}-{/yellow-fg} 每份的判对错题    →  按正确率自动判对/错',
         '',
         '{gray-fg}  两份作业的题目构成可能不同，同一组参数逐份套用{/gray-fg}',
       ].join('\n')
     : [
         '{bold}自动作答 {/bold}' + (scored + judged) + ' 题：',
-        '  {green-fg}●{/green-fg} 计分/朗读题  {bold}' + scored + '{/bold} 题  →  统一填入分数',
-        '  {yellow-fg}●{/yellow-fg} 判对错题    {bold}' + judged + '{/bold} 题  →  按正确率自动判对/错',
-        skipped > 0 ? '  {red-fg}●{/red-fg} 不支持题    ' + skipped + ' 题  →  跳过' : '',
+        '  {green-fg}-{/green-fg} 计分/朗读题  {bold}' + scored + '{/bold} 题  →  统一填入分数',
+        '  {yellow-fg}-{/yellow-fg} 判对错题    {bold}' + judged + '{/bold} 题  →  按正确率自动判对/错',
+        skipped > 0 ? '  {red-fg}-{/red-fg} 不支持题    ' + skipped + ' 题  →  跳过' : '',
       ].filter(Boolean).join('\n');
 
   blessed.box({
@@ -2760,7 +2760,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
 
     // 示例音频开关行
     const sampleLabel = '示例音频 (每题用自己的):  ';
-    const onOff = useSample ? '{green-fg}‹ 开启 ›{/green-fg}' : '{gray-fg}‹ 关闭 ›{/gray-fg}';
+    const onOff = useSample ? '{green-fg}< 开启 >{/green-fg}' : '{gray-fg}< 关闭 >{/gray-fg}';
     if (field === 'sample') {
       sampleLine.setContent(sampleLabel + cursorBg + (useSample ? '开启' : '关闭') + ' {/white-fg}{/black-bg}');
     } else {
@@ -3073,7 +3073,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
         scoreBuf += ch;
         hintMsg = '';
         if (scoreOut()) {
-          hintMsg = '⚠ 分数 ' + scoreNum() + ' 超出 0-100，继续将需要确认';
+          hintMsg = '! 分数 ' + scoreNum() + ' 超出 0-100，继续将需要确认';
           hintKind = 'warn';
         }
       } else {
@@ -3265,7 +3265,7 @@ function showBatchSpeechSelect(items, onConfirm, onCancel) {
 
   function buildRow(hw, i) {
     // blessed 的 list item 不解析 tags，这里用纯文本符号
-    const mark = selected[i] ? '[✓]' : '[ ]';
+    const mark = selected[i] ? '[x]' : '[ ]';
     const title = padEnd(hw.title || '(无标题)', rowTitleWidth());
     const subj  = padEnd(hw.subject || '', 8);
     const dl    = homework.formatDeadlineTime(hw.deadline);
@@ -3424,9 +3424,9 @@ function showBatchConfirm(count, vals, onConfirm, onBack, onCancel) {
     label: ' 操作 ',
     keys: true, vi: false, mouse: true,
     items: [
-      '  ✓ 确认，开始提交  ',
-      '  ✎ 返回修改分数/正确率  ',
-      '  ✗ 取消，返回主菜单  ',
+      '  [Y] 确认，开始提交  ',
+      '  [E] 返回修改分数/正确率  ',
+      '  [N] 取消，返回主菜单  ',
     ],
     style: {
       border: { fg: 'yellow' },
@@ -3609,7 +3609,7 @@ function showBatchResult(results, onClose) {
     '{red-fg}失败 ' + failCount + '{/red-fg}');
   lines.push('');
   results.forEach(function (r, i) {
-    const mark = r.ok ? '{green-fg}✓{/green-fg}' : '{red-fg}✗{/red-fg}';
+    const mark = r.ok ? '{green-fg}[OK]{/green-fg}' : '{red-fg}[X]{/red-fg}';
     lines.push('  ' + mark + ' ' + (i + 1) + '. ' + (r.title || '(无标题)') +
       (r.ok ? '' : '   {red-fg}' + (r.message || '提交失败') + '{/red-fg}'));
   });

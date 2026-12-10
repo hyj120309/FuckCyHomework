@@ -459,11 +459,12 @@ async function getHomeworkAuthority(token, cookies) {
 // Formatting helpers
 // ---------------------------------------------------------------------------
 
+// 纯 ASCII 标记：emoji 在不同终端里宽度不一致，会撑破定宽布局
 const TYPE_ICONS = {
-  0: '',    // 普通
-  1: '🎤', // 语音朗读
-  2: '📷', // 拍照上传
-  3: '🌐', // WebView
+  0: '',      // 普通
+  1: '[S]',   // 语音朗读
+  2: '[P]',   // 拍照上传
+  3: '[W]',   // WebView
 };
 
 // 与 completeStatus 对应（0=未完成, 1=已提交）

@@ -233,7 +233,7 @@ async function runBatchSubmit(list, vals) {
       ok: ok,
       fail: fail,
       current: hw.title || ('作业 ' + (i + 1)),
-      note: success ? ('✓ ' + message) : ('✗ ' + message),
+      note: success ? ('[OK] ' + message) : ('[X] ' + message),
     });
     await new Promise(function (r) { setImmediate(r); });
   }
@@ -474,7 +474,7 @@ async function showHomeworkDetailScreen(hwItem) {
       actions = ['提交答案', '在浏览器打开', '返回'];
       break;
     case 'speech':
-      actions = ['⚡ 一键提交', '完成语音作业', '在浏览器打开', '返回'];
+      actions = ['一键提交', '完成语音作业', '在浏览器打开', '返回'];
       break;
     case 'punchcard':
       actions = ['在浏览器打开', '上传打卡文件', '返回'];
@@ -595,7 +595,7 @@ async function handleHomeworkAction(action, hw) {
       break;
     }
 
-    case '⚡ 一键提交': {
+    case '一键提交': {
       // 1. 拉取题目
       const bulkLoader = ui.showLoading('获取语音作业题目...');
       let speechDetail = null;
