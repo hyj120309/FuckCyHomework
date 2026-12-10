@@ -1532,7 +1532,7 @@ function showSettings(config, onSave, onBack) {
     top: 'center',
     left: 'center',
     width: 52,
-    height: 17,
+    height: 19,
     border: { type: 'line' },
     label: ' 账号设置 ',
     style: { border: { fg: 'cyan' } },
@@ -1632,9 +1632,47 @@ function showSettings(config, onSave, onBack) {
     renderMode();
   }
 
-  const saveButton = blessed.button({
+  // 语音作业提交接口：new=官方新接口（pre/submit + dictation/submit），
+  //                   old=旧接口（spoken/submit，不校验截止时间也不评测）
+  let submitApi = cfg.submitApi === 'old' ? 'old' : 'new';
+  const API_LABEL = { new: '新接口', old: '旧接口' };
+
+  blessed.text({
     parent: box,
     top: 11,
+    left: 2,
+    content: '提交接口:',
+    style: { fg: 'white' },
+  });
+
+  const apiToggle = blessed.box({
+    parent: box,
+    top: 11,
+    left: 12,
+    width: 16,
+    height: 1,
+    tags: true,
+    content: ' ‹ ' + API_LABEL[submitApi] + ' › ',
+    style: {
+      fg: 'white',
+      bg: 'blue',
+      focus: { bg: 'magenta', bold: true },
+    },
+  });
+
+  function renderApiMode() {
+    apiToggle.setContent(' ‹ ' + API_LABEL[submitApi] + ' › ');
+    screen.render();
+  }
+
+  function toggleApi() {
+    submitApi = submitApi === 'new' ? 'old' : 'new';
+    renderApiMode();
+  }
+
+  const saveButton = blessed.button({
+    parent: box,
+    top: 13,
     left: 'center',
     width: 12,
     height: 1,
@@ -1649,7 +1687,7 @@ function showSettings(config, onSave, onBack) {
 
   const statusText = blessed.text({
     parent: box,
-    top: 13,
+    top: 15,
     left: 2,
     content: '',
     style: { fg: 'white' },
@@ -1657,9 +1695,9 @@ function showSettings(config, onSave, onBack) {
 
   blessed.text({
     parent: box,
-    top: 15,
+    top: 17,
     left: 2,
-    content: 'Tab 切换焦点  ←→ 改上传方式  Enter 保存  ESC 返回',
+    content: 'Tab 切换  ←→ 改选项  Enter 保存  ESC 返回',
     style: { fg: 'gray' },
   });
 
@@ -1670,10 +1708,10 @@ function showSettings(config, onSave, onBack) {
     statusText.setContent('保存中...');
     screen.render();
     screen.unkey(['escape'], escHandler);
-    if (onSave) onSave({ username, password, uploadMode });
+    if (onSave) onSave({ username, password, uploadMode, submitApi });
   }
 
-  const focusOrder = [newUsernameInput, newPasswordInput, modeToggle, saveButton];
+  const focusOrder = [newUsernameInput, newPasswordInput, modeToggle, apiToggle, saveButton];
   let focusIdx = 0;
 
   function nextFocus() {
@@ -1692,6 +1730,8 @@ function showSettings(config, onSave, onBack) {
   modeToggle.key(['tab'], function () { nextFocus(); });
   // 左右键 / Enter / 空格在切换器上直接切换模式
   modeToggle.key(['left', 'right', 'enter', 'return', 'space'], function () { toggleMode(); });
+  apiToggle.key(['tab'], function () { nextFocus(); });
+  apiToggle.key(['left', 'right', 'enter', 'return', 'space'], function () { toggleApi(); });
   saveButton.key(['tab'], function () { nextFocus(); });
 
   newUsernameInput.key(['enter'], function () { nextFocus(); });
@@ -1705,6 +1745,16 @@ function showSettings(config, onSave, onBack) {
     if (onBack) onBack();
   }
   screen.key(['escape'], escHandler);
+
+  blessed.text({
+    parent: screen,
+    bottom: 0,
+    left: 0,
+    width: '100%',
+    height: 1,
+    content: '  提交接口：新=官方接口（校验截止时间、逐题评测）  旧=兼容模式（不评测，逐题显示待合格）',
+    style: { fg: 'black', bg: 'blue' },
+  });
 
   newUsernameInput.focus();
   screen.render();

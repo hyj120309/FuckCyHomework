@@ -26,6 +26,11 @@ const URLS = {
   spokenWordQ:    'https://mhw.zhixue.com/hw/spoken/list/word/question',
   spokenEssayQ:   'https://mhw.zhixue.com/hw/spoken/list/essay/question',
   spokenSubmit:   'https://mhw.zhixue.com/hw/spoken/submit/answer',
+  // 官方客户端（exercises-work-home.js 里的接口表）对 110 作业用的是这两个：
+  //   1) /hw/spoken/pre/submit/answer   提交前钩子
+  //   2) /hw/dictation/submit/answer    作答记录字段名是 dictationAnswerList
+  spokenPreSubmit:  'https://mhw.zhixue.com/hw/spoken/pre/submit/answer',
+  dictationSubmit:  'https://mhw.zhixue.com/hw/dictation/submit/answer',
   spokenPreSubmit:'https://mhw.zhixue.com/hw/spoken/pre/submit/answer',
 };
 
@@ -889,7 +894,7 @@ async function getSpeechHomeworkDetail(token, cookies, hw) {
  *   [{ spokenQuestionId, spokenChildQuestionId, answerType, categoryType, score, audioPath }]
  * @returns {Promise<{ success: boolean, message: string }>}
  */
-async function submitSpokenHomework(token, cookies, hw, answers) {
+async function submitSpokenHomework(token, cookies, hw, answers, opts) {
   const hwId    = hw.hwId || '';
   const stuHwId = hw.id   || '';
 
@@ -918,7 +923,96 @@ async function submitSpokenHomework(token, cookies, hw, answers) {
         : [],
     }));
 
-  // params: spokenAnswerList is an array object (critical — not JSON string)
+  // 官方新接口：pre/submit → dictation/submit，作答记录字段是 dictationAnswerList
+  const useNewApi = !opts || opts.submitApi !== 'old';
+
+  if (useNewApi) {
+    try {
+      // 1) 提交前钩子（失败不阻断，客户端也是忽略返回的）
+      try {
+        await api.mhwRequest(URLS.spokenPreSubmit, token, { hwId, stuHwId }, cookies);
+      } catch (_) {}
+
+      // 2) 作答记录
+      const dictationAnswerList = (answers || [])
+        .filter((a) => isAnswerTypeSupported(a.answerType) || isAnswerTypeManualJudge(a.answerType))
+        .map((a, idx) => ({
+          spokenQuestionId:      a.spokenQuestionId      || '',
+          spokenChildQuestionId: a.spokenChildQuestionId || '',
+          answerType:            a.answerType            || 0,
+          categoryType:          a.categoryType          || 1,
+          wordName:              a.questionContent       || '',
+          questionContent:       a.questionContent       || '',
+          score:                 typeof a.score === 'number' ? a.score : 100,
+          questionIndex:         idx,
+          studentAnswer:         a.studentAnswer         || '',
+          attachments: a.audioPath
+            ? [{ path: a.audioPath, extensionName: 'mp3', fileType: 2, sort: 0, sourceType: 1 }]
+            : [],
+        }));
+
+      const res = await api.mhwRequest(URLS.dictationSubmit, token, {
+        hwId,
+        stuHwId,
+        hwType: hw.type || 110,
+        studentId: hw.studentId || '',
+        dictationAnswerList,
+      }, cookies);
+
+      const code = res && res.data && res.data.code;
+      if (code === '000000') return { success: true, message: '提交成功' };
+
+      // 新接口失败不静默回退：旧接口虽然"能提交"，但服务端不做逐题评测
+      // （报告里每题都会显示待合格），正是要避免的结果。
+      const info = (res && res.data && (res.data.info || res.data.detail)) || '提交失败';
+      let msg = info;
+      if (code === '900000') {
+        msg = '服务端拒绝（' + info + '）——已过截止时间的补做作业暂不支持新接口，' +
+              '可在设置里切到「旧接口」重试（但逐题会显示待合格）';
+      } else if (code === '1000') {
+        msg = '作业已过截止时间，不允许作答';
+      }
+      return { success: false, message: msg };
+    } catch (err) {
+      return { success: false, message: err && err.message ? err.message : '提交失败' };
+    }
+  }
+
+  return submitSpokenHomeworkOld(token, cookies, hw, answers);
+}
+
+/**
+ * 旧接口：/hw/spoken/submit/answer + spokenAnswerList。
+ * 不校验截止时间，服务端也不做逐题评测（历史行为，保留作为回退）。
+ */
+async function submitSpokenHomeworkOld(token, cookies, hw, answers) {
+  const hwId    = hw.hwId || '';
+  const stuHwId = hw.id   || '';
+
+  const spokenAnswerList = (answers || [])
+    .filter((a) => isAnswerTypeSupported(a.answerType) || isAnswerTypeManualJudge(a.answerType))
+    .map((a, idx) => ({
+      spokenQuestionId:      a.spokenQuestionId      || '',
+      spokenChildQuestionId: a.spokenChildQuestionId || '',
+      answerType:            a.answerType            || 0,
+      categoryType:          a.categoryType          || 1,
+      score:                 typeof a.score === 'number' ? a.score : 100,
+      accuracyScore:         0.0,
+      fluencyScore:          0.0,
+      integrityScore:        0.0,
+      standardScore:         0.0,
+      toneScore:             0.0,
+      phoneScore:            0.0,
+      traceId:               '',
+      questionIndex:         idx,
+      questionContent:       a.questionContent || '',
+      studentAnswer:         a.studentAnswer || '',
+      wordDetailList:        [],
+      attachments: a.audioPath
+        ? [{ path: a.audioPath, extensionName: 'mp3', fileType: 2, sort: 0, sourceType: 1 }]
+        : [],
+    }));
+
   const params = {
     hwId,
     stuHwId,
@@ -927,7 +1021,7 @@ async function submitSpokenHomework(token, cookies, hw, answers) {
     stuSubmitModel:  JSON.stringify({ stuHwId, submittedDuration: 0 }),
     stuMainQuesList: '[]',
     stuHwResList:    '[]',
-    spokenAnswerList,   // array, NOT JSON.stringify(spokenAnswerList)
+    spokenAnswerList,
   };
 
   try {

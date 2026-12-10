@@ -212,7 +212,7 @@ async function runBatchSubmit(list, vals) {
           message = '没有可提交的题目';
         } else {
           // 3. 提交
-          const r = await homework.submitSpokenHomework(state.token, state.cookies, hw, built.answers);
+          const r = await homework.submitSpokenHomework(state.token, state.cookies, hw, built.answers, submitOpts());
           success = !!(r && r.success);
           message = success ? ('共 ' + built.answers.length + ' 题') : ((r && r.message) || '提交失败');
         }
@@ -500,6 +500,12 @@ async function showHomeworkDetailScreen(hwItem) {
   );
 }
 
+// ─── submitOpts ──────────────────────────────────────────────────────────────
+/** 语音作业提交参数：接口版本偏好（新/旧），默认新接口 */
+function submitOpts() {
+  return { submitApi: auth.getPreference('submitApi', 'new') };
+}
+
 // ─── resolveAudioInput ────────────────────────────────────────────────────────
 /**
  * 把用户填的「录音文件/链接」解析成可直接提交的地址。
@@ -611,7 +617,7 @@ async function handleHomeworkAction(action, hw) {
           const submitLoader = ui.showLoading('提交语音作业...');
           let result = null;
           try {
-            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers);
+            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers, submitOpts());
           } catch (_) {}
           submitLoader.hide();
 
@@ -656,7 +662,7 @@ async function handleHomeworkAction(action, hw) {
           const submitLoader = ui.showLoading('提交语音作业...');
           let result = null;
           try {
-            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers);
+            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers, submitOpts());
           } catch (_) {}
           submitLoader.hide();
 
@@ -826,11 +832,13 @@ function showSettingsScreen() {
   ui.showSettings(
     Object.assign({}, account, {
       uploadMode: auth.getPreference('uploadMode', 'auto'),
+      submitApi:  auth.getPreference('submitApi', 'new'),
     }),
     async function onSave(newConfig) {
       // 偏好先落盘：用户名校验失败也不该丢掉已改的上传方式
       const uploadMode = newConfig.uploadMode === 'manual' ? 'manual' : 'auto';
       auth.setPreference('uploadMode', uploadMode);
+      auth.setPreference('submitApi', newConfig.submitApi === 'old' ? 'old' : 'new');
 
       const username = (newConfig.username || account.username || '').trim();
       const password = newConfig.password || account.password || '';
