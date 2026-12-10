@@ -212,7 +212,10 @@ async function runBatchSubmit(list, vals) {
           message = '没有可提交的题目';
         } else {
           // 3. 提交
-          const r = await homework.submitSpokenHomework(state.token, state.cookies, hw, built.answers, submitOpts());
+          const r = await homework.submitSpokenHomework(
+            state.token, state.cookies, hw, built.answers,
+            submitOpts(pickDuration(vals.durationText))
+          );
           success = !!(r && r.success);
           message = success ? ('共 ' + built.answers.length + ' 题') : ((r && r.message) || '提交失败');
         }
@@ -501,9 +504,31 @@ async function showHomeworkDetailScreen(hwItem) {
 }
 
 // ─── submitOpts ──────────────────────────────────────────────────────────────
-/** 语音作业提交参数：接口版本偏好（新/旧），默认新接口 */
-function submitOpts() {
-  return { submitApi: auth.getPreference('submitApi', 'new') };
+/** 语音作业提交参数：接口版本偏好（新/旧）+ 作答用时（秒） */
+function submitOpts(seconds) {
+  const o = { submitApi: auth.getPreference('submitApi', 'new') };
+  if (typeof seconds === 'number' && seconds >= 0) o.submittedDuration = Math.round(seconds);
+  return o;
+}
+
+/**
+ * 解析「作答用时」输入：
+ *   ''        → 随机 60-120 秒
+ *   '90'      → 固定 90 秒
+ *   '60-120'  → 区间随机
+ */
+function pickDuration(text) {
+  const t = String(text || '').trim();
+  const rand = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+  if (!t) return rand(60, 120);
+  const m = t.match(/^(\d+)\s*-\s*(\d+)$/);
+  if (m) {
+    const a = parseInt(m[1], 10), b = parseInt(m[2], 10);
+    if (isNaN(a) || isNaN(b)) return rand(60, 120);
+    return rand(Math.min(a, b), Math.max(a, b));
+  }
+  const n = parseInt(t, 10);
+  return isNaN(n) || n < 0 ? rand(60, 120) : n;
 }
 
 // ─── resolveAudioInput ────────────────────────────────────────────────────────
@@ -613,11 +638,12 @@ async function handleHomeworkAction(action, hw) {
       // 2. 一次输入分数 + 正确率 → 3. 自动套用 → 4. 提交
       ui.showSpeechBulkSubmit(
         speechDetail,
-        async function onSubmit(answers) {
+        async function onSubmit(answers, vals) {
           const submitLoader = ui.showLoading('提交语音作业...');
+          const seconds = pickDuration(vals && vals.durationText);
           let result = null;
           try {
-            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers, submitOpts());
+            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers, submitOpts(seconds));
           } catch (_) {}
           submitLoader.hide();
 
@@ -655,14 +681,17 @@ async function handleHomeworkAction(action, hw) {
       }
 
       // 2. TUI 逐题收集分数 + 录音路径
+      //    从进入答题页开始计时，提交时把真实用时（秒）报给服务端
+      const answerStartedAt = Date.now();
       ui.showSpeechHomework(
         speechDetail,
         async function onSubmit(answers) {
           // 3. 提交
           const submitLoader = ui.showLoading('提交语音作业...');
+          const seconds = Math.max(1, Math.round((Date.now() - answerStartedAt) / 1000));
           let result = null;
           try {
-            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers, submitOpts());
+            result = await homework.submitSpokenHomework(state.token, state.cookies, hw, answers, submitOpts(seconds));
           } catch (_) {}
           submitLoader.hide();
 

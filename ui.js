@@ -2528,6 +2528,8 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel, prepareAudio) {
     } else {
       lines.push('{bold}录音附件:{/bold}  {gray-fg}不附带{/gray-fg}');
     }
+    const durText = ((vals && vals.durationText) || '').trim();
+    lines.push('{bold}作答用时:{/bold}  ' + (durText ? durText + ' 秒' : '随机 60-120 秒'));
     lines.push('{bold}合计提交:{/bold}  ' + st.total + ' 题');
 
     blessed.box({
@@ -2566,7 +2568,7 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel, prepareAudio) {
     list.on('select', function (item, index) {
       screen.unkey(['escape'], handlers.esc);
       if (index === 0) {
-        if (onSubmit) onSubmit(built.answers);
+        if (onSubmit) onSubmit(built.answers, vals);
       } else if (index === 1) {
         askParams();
       } else {
@@ -2622,6 +2624,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   let scoreBuf   = '';
   let rateBuf    = '';
   let audioBuf   = '';        // 录音文件路径/链接：所有朗读题共用同一个
+  let durBuf     = '';        // 作答用时：留空=随机 60-120；"90"=固定；"60-120"=区间随机
   let useSample  = false;     // 使用示例音频：每题提交自己的标准读音
   let hintMsg    = '';
   let hintKind   = 'error';   // 'error' | 'warn'
@@ -2639,7 +2642,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   const wrap = blessed.box({
     parent: screen,
     top: 'center', left: 'center',
-    width: W, height: 20,
+    width: W, height: 22,
     border: { type: 'line' },
     label: isBatch ? ' 批量提交 ' : ' 一键提交 ',
     tags: true,
@@ -2684,12 +2687,16 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     parent: wrap, top: 13, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'white' },
   });
-  const hintLine = blessed.box({
+  const durLine = blessed.box({
     parent: wrap, top: 15, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'white' },
   });
-  const preview = blessed.box({
+  const hintLine = blessed.box({
     parent: wrap, top: 17, left: 2, width: W - 6, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+  const preview = blessed.box({
+    parent: wrap, top: 19, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'cyan' },
   });
 
@@ -2781,6 +2788,19 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     } else {
       audioLine.setContent(
         audioLabel + '{gray-fg}' + (audioBuf === '' ? '不附带录音' : audioBuf) + '{/gray-fg}'
+      );
+    }
+
+    // 作答用时行
+    const durLabel = '作答用时 (秒/区间):  ';
+    if (field === 'duration') {
+      durLine.setContent(
+        durLabel + cursorBg + (durBuf || '') + ' {/white-fg}{/black-bg}' +
+        (durBuf === '' ? ' {gray-fg}默认随机 60-120{/gray-fg}' : '')
+      );
+    } else {
+      durLine.setContent(
+        durLabel + '{gray-fg}' + (durBuf === '' ? '随机 60-120' : durBuf) + '{/gray-fg}'
       );
     }
 
@@ -2939,6 +2959,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
       batch:           isBatch,
       useSampleAudio:  useSample,
       audioPath:       useSample ? null : (audioBuf.trim() || null),
+      durationText:    durBuf.trim(),
     };
     if (onConfirm) onConfirm(out);
   }
@@ -2976,7 +2997,9 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     if (confirming) return;   // 弹窗期间由 list 自己处理
 
     if (name === 'tab') {
-      const order = HAS_JUDGE ? ['score', 'rate', 'audio', 'sample'] : ['score', 'audio', 'sample'];
+      const order = HAS_JUDGE
+        ? ['score', 'rate', 'audio', 'sample', 'duration']
+        : ['score', 'audio', 'sample', 'duration'];
       const i = order.indexOf(field);
       field = order[(i + 1) % order.length];
       hintMsg = '';
@@ -3024,9 +3047,33 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
         render();
         return;
       }
+      if (field === 'sample') {
+        hintMsg = '';
+        field = 'duration';
+        render();
+        return;
+      }
       finish();
       return;
     }
+    // 作答用时：数字或 a-b 区间
+    if (field === 'duration') {
+      if (name === 'backspace') {
+        durBuf = durBuf.slice(0, -1);
+        hintMsg = '';
+        render();
+        return;
+      }
+      if (ch && /^[0-9-]$/.test(ch)) {
+        if (durBuf.length >= 9) return;
+        if (ch === '-' && (durBuf.includes('-') || durBuf === '')) return;
+        durBuf += ch;
+        hintMsg = '';
+        render();
+      }
+      return;
+    }
+
     // 示例音频字段：←→ / 空格 开关（Enter 仍是「下一步」）
     if (field === 'sample') {
       if (name === 'left' || name === 'right' || name === 'space') {
@@ -3406,6 +3453,9 @@ function showBatchConfirm(count, vals, onConfirm, onBack, onCancel) {
     (st.useSampleAudio ? '{green-fg}每题使用自己的示例音频{/green-fg}'
       : audioPath ? '{green-fg}全部朗读题共用{/green-fg}  ' + audioShort
                   : '{gray-fg}不附带{/gray-fg}'));
+  const durText = (st.durationText || '').trim();
+  lines.push('  作答用时          →  ' +
+    (durText ? durText + ' 秒' : '{gray-fg}随机 60-120 秒{/gray-fg}'));
   lines.push('');
   lines.push('{yellow-fg}  提交过程中无法中断，请确认参数无误。{/yellow-fg}');
 

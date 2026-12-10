@@ -974,9 +974,14 @@ async function submitSpokenHomework(token, cookies, hw, answers, opts) {
         await api.mhwRequest(URLS.spokenPreSubmit, token, { stuHwId }, cookies);
       } catch (_) {}
 
+      // submittedDuration = 报告里的「我的用时」，单位秒
+      const duration = (opts && typeof opts.submittedDuration === 'number' && opts.submittedDuration >= 0)
+        ? Math.round(opts.submittedDuration)
+        : 0;
+
       const res = await api.mhwRequestRaw(URLS.spokenSubmit, token, {
         stuHwId,
-        submittedDuration: 0,
+        submittedDuration: duration,
         spokenAnswerList: list,
       }, cookies);
 
