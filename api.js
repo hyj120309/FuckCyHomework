@@ -466,6 +466,84 @@ async function apiGet(url, token, params, cookies) {
 
 module.exports.apiGet = apiGet;
 
+/**
+ * mhwGet — 与 mhwRequest 同样的鉴权头，但用 GET + query 传参。
+ * 旧版作业提交 /homework_middle_service/stuapp/submitHomework 就是 GET。
+ */
+async function mhwGet(url, token, params, cookies) {
+  const authGuid      = uuidv4();
+  const authTimestamp = String(Date.now());
+  const authToken     = generateAuthToken(authGuid, authTimestamp);
+
+  const qp = Object.assign({}, params);
+  const qs = new URLSearchParams(qp).toString();
+  const fullUrl = qs ? url + '?' + qs : url;
+
+  const headers = {
+    'User-Agent':    'okhttp/3.12.12',
+    'Accept':        'application/json',
+    'authbizcode':   '0001',
+    'authguid':      authGuid,
+    'authtimestamp': authTimestamp,
+    'authtoken':     authToken,
+    'Authorization': token || '',
+    'sucUserToken':  token || '',
+  };
+  if (cookies) headers['Cookie'] = cookies;
+
+  try {
+    const res  = await fetch(fullUrl, { method: 'GET', headers, timeout: 30000 });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { data = text; }
+    const success = res.ok && _isApiSuccess(data);
+    return { success, data, statusCode: res.status, method: 'MHW_GET' };
+  } catch (err) {
+    return { success: false, data: null, statusCode: 0, method: 'MHW_GET', error: err.message };
+  }
+}
+
+module.exports.mhwGet = mhwGet;
+
+/**
+ * mhwPostForm — 表单 POST（application/x-www-form-urlencoded）。
+ * 旧版作业提交 /homework_middle_service/stuapp/submitHomework 用的就是这个，
+ * 且 token 必须放在**表单字段**里（放 header 会报 3003 token不存在）。
+ */
+async function mhwPostForm(url, token, params, cookies) {
+  const authGuid      = uuidv4();
+  const authTimestamp = String(Date.now());
+  const authToken     = generateAuthToken(authGuid, authTimestamp);
+
+  const body = new URLSearchParams(params).toString();
+
+  const headers = {
+    'Content-Type':  'application/x-www-form-urlencoded',
+    'User-Agent':    'okhttp/3.12.12',
+    'Accept':        'application/json',
+    'authbizcode':   '0001',
+    'authguid':      authGuid,
+    'authtimestamp': authTimestamp,
+    'authtoken':     authToken,
+    'Authorization': token || '',
+    'sucUserToken':  token || '',
+  };
+  if (cookies) headers['Cookie'] = cookies;
+
+  try {
+    const res  = await fetch(url, { method: 'POST', headers, body, timeout: 30000 });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { data = text; }
+    const success = res.ok && _isApiSuccess(data);
+    return { success, data, statusCode: res.status, method: 'MHW_POST_FORM' };
+  } catch (err) {
+    return { success: false, data: null, statusCode: 0, method: 'MHW_POST_FORM', error: err.message };
+  }
+}
+
+module.exports.mhwPostForm = mhwPostForm;
+
 // ============================================================
 // apiPost — 标准 POST form-urlencoded 请求
 // ============================================================

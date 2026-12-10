@@ -19,6 +19,9 @@ const URLS = {
   list:           'https://mhw.zhixue.com/hw/answer/homework/list',
   detail:         'https://mhw.zhixue.com/hw/answer/homework/detail',
   submit:         'https://mhw.zhixue.com/hw/answer/homework/submit',
+  preSubmit:      'https://mhw.zhixue.com/hw/answer/homework/pre/submit',
+  // 旧平台提交：GET + query，App 里 NetConfigs.SUBMIT_HOMEWORK
+  oldSubmit:      'https://mhw.zhixue.com/homework_middle_service/stuapp/submitHomework',
   authority:      'https://mhw.zhixue.com/hw/auth/getHomeworkAuthority',
   uploadType:     'https://mhw.zhixue.com/homework_middle_service/stuapp/getUploadType',
   // 语音作业专用接口（逆向自 dex strings）
@@ -159,6 +162,11 @@ function normalizeHomeworkDetail(item) {
     topics:         item.topicList      || item.topics    || [],
     myAnswer:       item.myAnswer       || item.answerContent || '',
     myAudioUrl:     item.myAudioUrl     || '',
+    // 答题卡：题目树（questionDetail + childQuestions）
+    questions:      item.questions      || [],
+    submitType:     item.submitType     || '',
+    hwQueryType:    item.hwQueryType,
+    expectAnswerDuration: item.expectAnswerDuration || 0,
   });
 }
 
@@ -344,18 +352,18 @@ async function getHomeworkDetail(token, cookies, hwOrId, studentId) {
 }
 
 /**
- * Submit homework answers.
- * @param {string} token
- * @param {object} cookies
- * @param {object} hw  - normalized homework object (hwId, id=stuHwId, studentId, type, classId)
- * @param {{ resList?: Array, submitModel?: object, mainQuesList?: Array }} submitData
- * @returns {Promise<{ success: boolean, message: string }>}
+ * 新平台作业类型（App: UploadHelper.isNewPlatform）
+ * 100/101/102 答题卡、104/105/106 答题、111 试卷、120
  */
-async function submitHomework(token, cookies, hw, submitData) {
-  submitData = submitData || {};
+const NEW_PLATFORM_TYPES = [100, 101, 102, 104, 105, 106, 111, 120];
 
-  const stuHwResList  = submitData.resList      || [];
-  const stuSubmitModel = submitData.submitModel || {
+function isNewPlatform(hwType) {
+  return NEW_PLATFORM_TYPES.indexOf(Number(hwType)) !== -1;
+}
+
+/** 新平台默认 stuSubmitModel（AModel 的子集） */
+function defaultSubmitModel(hw) {
+  return {
     hwId:                    hw.hwId,
     stuHwId:                 hw.id,
     isCommit:                true,
@@ -364,71 +372,184 @@ async function submitHomework(token, cookies, hw, submitData) {
     practiceTimes:           1,
     reviseStatus:            0,
   };
+}
 
-  const params = {
-    hwType:           hw.type,
-    hwId:             hw.hwId,
-    stuHwId:          hw.id,
-    studentId:        hw.studentId,
-    submitType:       (submitData.submitType !== undefined && submitData.submitType !== null) ? submitData.submitType : 1,
-    stuSubmitModel:   JSON.stringify(stuSubmitModel),
-    stuMainQuesList:  JSON.stringify(submitData.mainQuesList || []),
-    stuHwResList:     JSON.stringify(stuHwResList),
+/**
+ * 通道 A：新平台（答题卡/试卷类）
+ *   POST /hw/answer/homework/pre/submit   提交前登记
+ *   POST /hw/answer/homework/submit       JSON，questions[]
+ *
+ * @param {object} opts - { questions: [{questionId, childQuestionId, answer,
+ *                          score, correctResult, duration, attachments}],
+ *                          submitType, duration, paperExpandQuesSubmit }
+ */
+async function submitNewPlatform(token, cookies, hw, opts) {
+  const o = opts || {};
+  const questions = Array.isArray(o.questions) ? o.questions : [];
+  // submitType 必须是数字字符串（实测 '1'/'2'/'0' 均可，空串会报 900001 无效的参数）
+  const submitType = String(o.submitType === undefined || o.submitType === null || o.submitType === ''
+    ? '1' : o.submitType);
+  const duration = o.duration || 0;
+  const hwId = hw.hwId || '';
+
+  // 提交前登记（失败不阻断，与 App 一致）
+  try {
+    await api.mhwRequest(URLS.preSubmit, token, {
+      hwId,
+      stuHwId: hw.id,
+      submitType,
+      duration,
+      questions: questions.map(function (q) {
+        return { questionId: q.questionId || '', childQuestionId: q.childQuestionId || '' };
+      }),
+      childQuestionIds: questions.map(function (q) { return q.childQuestionId || ''; }),
+    }, cookies);
+  } catch (_) {}
+
+  const body = {
+    hwId,
+    stuHwId: hw.id,
+    submitType,
+    duration,
+    questions: questions.map(function (q) {
+      return {
+        questionId:      q.questionId || '',
+        childQuestionId: q.childQuestionId || '',
+        answer:          q.answer || '',
+        score:           typeof q.score === 'number' ? q.score : 0,
+        correctResult:   q.correctResult || 0,
+        duration:        q.duration || 0,
+        feedback:        0,
+        attachments:     q.attachments || [],
+      };
+    }),
+    paperExpandQuesSubmit: o.paperExpandQuesSubmit || { questions: [] },
   };
 
   try {
-    const response = await api.mhwRequest(URLS.submit, token, params, cookies);
-
-    if (isSuccess(response)) {
-      return { success: true, message: '提交成功' };
-    }
-
-    const msg =
-      (response && response.data && response.data.info) ||
-      (response && response.data && response.data.message) ||
-      (response && response.message) ||
-      '提交失败';
-    return { success: false, message: msg };
+    const res = await api.mhwRequest(URLS.submit, token, body, cookies);
+    if (isSuccess(res)) return { success: true, message: '提交成功' };
+    const info = (res && res.data && (res.data.info || res.data.detail)) || '提交失败';
+    return { success: false, message: info };
   } catch (err) {
     return { success: false, message: err && err.message ? err.message : '提交失败' };
   }
 }
 
 /**
- * Submit a single free-form answer for an H5 homework.
- *
- * H5 作业本身通过 WebView 答题，但服务端同样接受普通 submit 接口直接
- * 提交。这里把用户输入的一段答案字符串打包成一个 type=1（简答/主观题）
- * 的题目答案提交；答案为空时提交空答案（与普通作业空提交一致）。
- *
- * @param {string} token
- * @param {object} cookies
- * @param {object} hw          - normalized homework object (hwId, id=stuHwId, studentId, type)
- * @param {string} [answerText] - 用户输入的答案字符串，可为空
- * @returns {Promise<{ success: boolean, message: string }>}
+ * 通道 B：旧平台（打卡 13/107、听说 6/17、作文 114/115 等）
+ *   GET /homework_middle_service/stuapp/submitHomework
+ *       ?hwType=&stuSubmitModel=&stuMainQuesList=&stuHwResList=
+ * 三个 *List 都是 JSON 字符串。
  */
-async function submitH5Answer(token, cookies, hw, answerText) {
-  const text = (answerText || '').trim();
+async function submitOldPlatform(token, cookies, hw, opts) {
+  const o = opts || {};
+  const params = {
+    // 旧服务的 token 必须放在表单字段里
+    token:           token,
+    hwType:          hw.type,
+    stuSubmitModel:  JSON.stringify(o.submitModel || defaultSubmitModel(hw)),
+    stuMainQuesList: JSON.stringify(o.mainQuesList || []),
+    stuHwResList:    JSON.stringify(o.resList || []),
+  };
 
-  // 答案字符串非空时，构造一个 type=1 的题目答案
-  let mainQuesList = [];
-  if (text) {
-    mainQuesList = [{
-      stuQuestionId: '',
-      type:          '1',
-      optionList: [{
-        stuAnswer:     text,
-        type:          '1',
-        stuQuestionId: '',
-        isAnswer:      true,
-      }],
-    }];
+  try {
+    const res = await api.mhwPostForm(URLS.oldSubmit, token, params, cookies);
+    if (isSuccess(res)) return { success: true, message: '提交成功' };
+    const info = (res && res.data && (res.data.info || res.data.detail)) || '提交失败';
+    return { success: false, message: info };
+  } catch (err) {
+    return { success: false, message: err && err.message ? err.message : '提交失败' };
+  }
+}
+
+/**
+ * 提交作业总入口：按 hwType 选通道（对齐 App 的 StuUploadService）。
+ *
+ * @param {object} submitData
+ *   新平台：{ questions, submitType, duration }
+ *   旧平台：{ resList, mainQuesList, submitModel }
+ */
+async function submitHomework(token, cookies, hw, submitData) {
+  submitData = submitData || {};
+
+  if (isNewPlatform(hw.type)) {
+    return submitNewPlatform(token, cookies, hw, {
+      questions:       submitData.questions || [],
+      submitType:      submitData.submitType,
+      duration:        submitData.duration,
+      paperExpandQuesSubmit: submitData.paperExpandQuesSubmit,
+    });
   }
 
-  return submitHomework(token, cookies, hw, {
-    mainQuesList,
-    resList: [],
+  return submitOldPlatform(token, cookies, hw, {
+    resList:      submitData.resList || [],
+    mainQuesList: submitData.mainQuesList || [],
+    submitModel:  submitData.submitModel,
   });
+}
+
+/**
+ * 把详情里的题目树展开成扁平列表：
+ *   questions[].questionDetail + questions[].childQuestions[].childQuestionDetail
+ */
+function flattenAnswerCardQuestions(detail) {
+  const out = [];
+  const qs = (detail && detail.questions) || [];
+  for (const q of qs) {
+    const qd = q.questionDetail || {};
+    const children = (Array.isArray(q.childQuestions) && q.childQuestions.length)
+      ? q.childQuestions
+      : [{ childQuestionDetail: qd }];
+    for (const c of children) {
+      const cd = c.childQuestionDetail || {};
+      out.push({
+        questionId:      cd.questionId || qd.questionId || '',
+        childQuestionId: cd.childQuestionId || '',
+        title:           cd.title || qd.title || '',
+        score:           cd.score || qd.score || 0,
+        objective:       cd.objective !== undefined ? cd.objective : qd.objective,
+        optionCount:     cd.optionCount || 0,
+        sectionName:     cd.sectionName || qd.sectionName || '',
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * 提交答题卡（新平台）。
+ * @param {object} answers - { childQuestionId: 'A', 0: 'A' } 形式，索引或 id 都行
+ */
+async function submitAnswerCard(token, cookies, hw, answers) {
+  const list = flattenAnswerCardQuestions(hw);
+  const map = answers || {};
+  const questions = list.map(function (q, i) {
+    let a = '';
+    if (map[q.childQuestionId] !== undefined) a = map[q.childQuestionId];
+    else if (map[i] !== undefined) a = map[i];
+    return {
+      questionId:      q.questionId,
+      childQuestionId: q.childQuestionId,
+      answer:          String(a == null ? '' : a),
+      score:           0,
+      correctResult:   0,
+    };
+  });
+
+  return submitNewPlatform(token, cookies, hw, {
+    questions,
+    submitType: hw.submitType || '',
+  });
+}
+
+/** 兼容旧调用：把一段文本当成第一题答案提交 */
+async function submitH5Answer(token, cookies, hw, answerText) {
+  const list = flattenAnswerCardQuestions(hw);
+  const text = (answerText || '').trim();
+  const map = {};
+  if (list.length && text) map[list[0].childQuestionId] = text;
+  return submitAnswerCard(token, cookies, hw, map);
 }
 
 /**
@@ -1234,6 +1355,11 @@ module.exports = {
   getHomeworkDetail,
   getSpeechHomeworkDetail,
   submitHomework,
+  submitNewPlatform,
+  submitOldPlatform,
+  submitAnswerCard,
+  flattenAnswerCardQuestions,
+  isNewPlatform,
   submitH5Answer,
   submitSpokenHomework,
   getHomeworkAuthority,

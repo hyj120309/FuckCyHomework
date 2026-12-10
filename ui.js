@@ -995,6 +995,10 @@ function showHomeworkDetail(hw, actions, onAction, onBack) {
   lines.push('{bold}{cyan-fg}截止:{/cyan-fg}{/bold}  ' +
     (homework.formatDeadlineTime(hw.deadline || hw.endTime) || '未设置'));
   lines.push('{bold}{cyan-fg}教师:{/cyan-fg}{/bold}  ' + (hw.teacherName || hw.teacher || ''));
+  const cardQs = homework.flattenAnswerCardQuestions(hw);
+  if (cardQs.length) {
+    lines.push('{bold}{cyan-fg}题目:{/cyan-fg}{/bold}  共 ' + cardQs.length + ' 题');
+  }
   lines.push('');
   lines.push('{bold}{cyan-fg}描述:{/cyan-fg}{/bold}');
   const desc = hw.description || hw.content || hw.desc || '暂无描述';

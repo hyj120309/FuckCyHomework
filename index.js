@@ -594,14 +594,32 @@ async function handleHomeworkAction(action, hw) {
     }
 
     case '提交答案': {
+      // 答题卡：按详情里的题目树提交 questions[]（新平台）
+      const cardQs = homework.flattenAnswerCardQuestions(hw);
+      const prompt = cardQs.length
+        ? '共 ' + cardQs.length + ' 题，输入答案（如 1:A 2:B 3:AC，留空=全部空）:'
+        : '输入答案内容（留空则提交空答案）:';
+
       ui.showInputPopup(
         '提交答案',
-        '输入答案内容（留空则提交空答案）:',
-        async function(answerText) {
+        prompt,
+        async function (answerText) {
+          const answers = {};
+          const text = (answerText || '').trim();
+          if (text) {
+            let seq = 0;
+            text.split(/[\s,，、]+/).forEach(function (tok) {
+              if (!tok) return;
+              const m = tok.match(/^(\d+)[:：](.+)$/);
+              if (m) answers[parseInt(m[1], 10) - 1] = m[2];
+              else { answers[seq] = tok; seq++; }
+            });
+          }
+
           const submitLoader = ui.showLoading('提交答案...');
           let result = null;
           try {
-            result = await homework.submitH5Answer(state.token, state.cookies, hw, answerText || '');
+            result = await homework.submitAnswerCard(state.token, state.cookies, hw, answers);
           } catch (_) {}
           submitLoader.hide();
 
@@ -613,9 +631,7 @@ async function handleHomeworkAction(action, hw) {
             showHomeworkDetailScreen(hw);
           }
         },
-        function onCancel() {
-          showHomeworkDetailScreen(hw);
-        }
+        () => showHomeworkDetailScreen(hw)
       );
       break;
     }
