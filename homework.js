@@ -26,12 +26,8 @@ const URLS = {
   spokenWordQ:    'https://mhw.zhixue.com/hw/spoken/list/word/question',
   spokenEssayQ:   'https://mhw.zhixue.com/hw/spoken/list/essay/question',
   spokenSubmit:   'https://mhw.zhixue.com/hw/spoken/submit/answer',
-  // 官方客户端（exercises-work-home.js 里的接口表）对 110 作业用的是这两个：
-  //   1) /hw/spoken/pre/submit/answer   提交前钩子
-  //   2) /hw/dictation/submit/answer    作答记录字段名是 dictationAnswerList
-  spokenPreSubmit:  'https://mhw.zhixue.com/hw/spoken/pre/submit/answer',
-  dictationSubmit:  'https://mhw.zhixue.com/hw/dictation/submit/answer',
-  spokenPreSubmit:'https://mhw.zhixue.com/hw/spoken/pre/submit/answer',
+  // 官方 App 提交前会先调这个钩子（反编译确认，返回值忽略）
+  spokenPreSubmit: 'https://mhw.zhixue.com/hw/spoken/pre/submit/answer',
 };
 
 const SUBJECT_COLORS = {
@@ -923,56 +919,70 @@ async function submitSpokenHomework(token, cookies, hw, answers, opts) {
         : [],
     }));
 
-  // 官方新接口：pre/submit → dictation/submit，作答记录字段是 dictationAnswerList
+  // 官方报文（反编译 com.iflytek.elpmobile.smartlearning 得到）：
+  //   Params = { stuHwId, submittedDuration, spokenAnswerList }
+  //   单词题（categoryType == 1）不发送 accuracy/fluency/standard/integrity/
+  //   sound/tone 六个维度分，也不发 questionIndex / wordDetailList ——
+  //   之前我们一律发 0.0，服务端当成评测结果全 0，报告里就是「待合格」。
+  //   附件结构 = { id, sort, sourceType, path }，且 studentAnswer = path。
   const useNewApi = !opts || opts.submitApi !== 'old';
 
   if (useNewApi) {
+    const list = (answers || [])
+      .filter((a) => isAnswerTypeSupported(a.answerType) || isAnswerTypeManualJudge(a.answerType))
+      .map((a, idx) => {
+        const categoryType = a.categoryType || 1;
+        const score = typeof a.score === 'number' ? Math.round(a.score) : 100;
+        const item = {
+          score,
+          answerType:            a.answerType || 0,
+          spokenQuestionId:      a.spokenQuestionId || '',
+          spokenChildQuestionId: a.spokenChildQuestionId || '',
+          studentAnswer:         a.studentAnswer || '',
+          questionContent:       a.questionContent || '',
+          traceId:               '',
+        };
+
+        // 只有非单词题才带维度分与 questionIndex
+        if (categoryType !== 1) {
+          item.fluencyScore   = score;
+          item.standardScore  = score;
+          item.accuracyScore  = score;
+          item.integrityScore = score;
+          item.soundScore     = score;
+          item.toneScore      = score;
+          if (a.answerType !== 12 && a.answerType !== 18) item.questionIndex = idx;
+          item.wordDetailList = [];
+        }
+
+        if (a.audioPath) {
+          item.attachments = [{
+            id:         '',
+            sort:       0,
+            sourceType: 2,          // 2 = 音频
+            path:       a.audioPath,
+          }];
+          item.studentAnswer = a.audioPath;
+        }
+        return item;
+      });
+
     try {
-      // 1) 提交前钩子（失败不阻断，客户端也是忽略返回的）
+      // App 进入答题页时会先调这个钩子（只带 stuHwId），失败不阻断
       try {
-        await api.mhwRequest(URLS.spokenPreSubmit, token, { hwId, stuHwId }, cookies);
+        await api.mhwRequest(URLS.spokenPreSubmit, token, { stuHwId }, cookies);
       } catch (_) {}
 
-      // 2) 作答记录
-      const dictationAnswerList = (answers || [])
-        .filter((a) => isAnswerTypeSupported(a.answerType) || isAnswerTypeManualJudge(a.answerType))
-        .map((a, idx) => ({
-          spokenQuestionId:      a.spokenQuestionId      || '',
-          spokenChildQuestionId: a.spokenChildQuestionId || '',
-          answerType:            a.answerType            || 0,
-          categoryType:          a.categoryType          || 1,
-          wordName:              a.questionContent       || '',
-          questionContent:       a.questionContent       || '',
-          score:                 typeof a.score === 'number' ? a.score : 100,
-          questionIndex:         idx,
-          studentAnswer:         a.studentAnswer         || '',
-          attachments: a.audioPath
-            ? [{ path: a.audioPath, extensionName: 'mp3', fileType: 2, sort: 0, sourceType: 1 }]
-            : [],
-        }));
-
-      const res = await api.mhwRequest(URLS.dictationSubmit, token, {
-        hwId,
+      const res = await api.mhwRequestRaw(URLS.spokenSubmit, token, {
         stuHwId,
-        hwType: hw.type || 110,
-        studentId: hw.studentId || '',
-        dictationAnswerList,
+        submittedDuration: 0,
+        spokenAnswerList: list,
       }, cookies);
 
-      const code = res && res.data && res.data.code;
-      if (code === '000000') return { success: true, message: '提交成功' };
+      if (isSuccess(res)) return { success: true, message: '提交成功' };
 
-      // 新接口失败不静默回退：旧接口虽然"能提交"，但服务端不做逐题评测
-      // （报告里每题都会显示待合格），正是要避免的结果。
       const info = (res && res.data && (res.data.info || res.data.detail)) || '提交失败';
-      let msg = info;
-      if (code === '900000') {
-        msg = '服务端拒绝（' + info + '）——已过截止时间的补做作业暂不支持新接口，' +
-              '可在设置里切到「旧接口」重试（但逐题会显示待合格）';
-      } else if (code === '1000') {
-        msg = '作业已过截止时间，不允许作答';
-      }
-      return { success: false, message: msg };
+      return { success: false, message: info };
     } catch (err) {
       return { success: false, message: err && err.message ? err.message : '提交失败' };
     }
@@ -982,8 +992,8 @@ async function submitSpokenHomework(token, cookies, hw, answers, opts) {
 }
 
 /**
- * 旧接口：/hw/spoken/submit/answer + spokenAnswerList。
- * 不校验截止时间，服务端也不做逐题评测（历史行为，保留作为回退）。
+ * 旧接口：历史报文（多塞 hwId/hwType/studentId/stuSubmitModel 等字段，
+ * 且所有题都发 0.0 维度分）。保留仅作兼容，报告会显示待合格。
  */
 async function submitSpokenHomeworkOld(token, cookies, hw, answers) {
   const hwId    = hw.hwId || '';

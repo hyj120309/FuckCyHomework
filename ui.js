@@ -1752,7 +1752,7 @@ function showSettings(config, onSave, onBack) {
     left: 0,
     width: '100%',
     height: 1,
-    content: '  提交接口：新=官方接口（校验截止时间、逐题评测）  旧=兼容模式（不评测，逐题显示待合格）',
+    content: '  提交接口：新=与官方 App 一致的报文（默认）  旧=历史报文（报告里会显示待合格）',
     style: { fg: 'black', bg: 'blue' },
   });
 
