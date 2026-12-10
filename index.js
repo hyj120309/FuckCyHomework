@@ -132,7 +132,9 @@ async function showBatchSpeechScreen() {
           async function onParams(vals) {
             // 填了录音就先解析一次（自动模式会先上传），N 份共用同一个地址
             let audioPath = null;
-            if (vals.audioPath) {
+            if (vals.useSampleAudio) {
+              audioPath = null;            // 每题用各自的示例音频
+            } else if (vals.audioPath) {
               audioPath = await resolveAudioInput(
                 vals.audioPath,
                 (picked[0] && picked[0].hwId) || 'batch'
@@ -200,9 +202,10 @@ async function runBatchSubmit(list, vals) {
       } else {
         // 2. 生成答案
         const built = homework.buildBulkSpokenAnswers(detail, {
-          score:        vals.score,
-          accuracyRate: vals.accuracyRate,
-          audioPath:    vals.audioPath || null,
+          score:          vals.score,
+          accuracyRate:   vals.accuracyRate,
+          audioPath:      vals.audioPath || null,
+          useSampleAudio: !!vals.useSampleAudio,
         });
 
         if (!built.answers || built.answers.length === 0) {
@@ -510,12 +513,12 @@ async function resolveAudioInput(input, hwId) {
 
   const mode = auth.getPreference('uploadMode', 'auto');
 
+  // 已经是链接（含示例音频地址）：两种模式都直接提交，不需要再上传
+  if (/^https?:\/\//i.test(value)) return value;
+
   if (mode === 'manual') {
-    if (!/^https?:\/\//i.test(value)) {
-      ui.showNotification('录音链接需以 http:// 或 https:// 开头', 'error');
-      return null;
-    }
-    return value;
+    ui.showNotification('录音链接需以 http:// 或 https:// 开头', 'error');
+    return null;
   }
 
   if (!fs.existsSync(value)) {

@@ -2039,18 +2039,54 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
       const pathInput = makeLineInput({
         top: promptTop + 1, left: 2, width: Math.max(30, screen.width - 8),
         placeholder: manual ? '留空表示不上传录音，可填 http(s) 链接' : '留空表示不上传录音',
-        maxLen: 200,
+        maxLen: 300,
         filter: function (ch) { return ch >= ' ' && ch !== '\x7f'; },
       });
 
+      // 「使用示例音频」按钮：Tab 聚焦到它，Enter/空格把本题的标准读音
+      // 地址直接填进输入框（最终就按这个链接提交）
+      const sampleUrl = homework.sampleAudioOf(q);
+      let focusArea = 'input';   // 'input' | 'button'
+      let ignoreEnterUntil = 0;  // 应用示例音频后短暂屏蔽回车，挡住同一次 \r 的二次派发
+
+      const sampleBtn = blessed.box({
+        parent: screen,
+        top: promptTop + 3, left: 2,
+        width: 22, height: 1,
+        content: '',
+        tags: true,
+        style: { fg: 'black', bg: 'cyan' },
+      });
+
+      function renderSampleBtn() {
+        const label = sampleUrl ? ' 使用示例音频 ' : ' 无示例音频 ';
+        if (focusArea === 'button') {
+          sampleBtn.setContent('{black-fg}{yellow-bg}{bold}' + label + '{/bold}{/yellow-bg}{/black-fg}');
+        } else {
+          sampleBtn.setContent('{black-fg}{cyan-bg}' + label + '{/cyan-bg}{/black-fg}');
+        }
+        screen.render();
+      }
+
+      function applySample() {
+        if (!sampleUrl) return;
+        pathInput.setValue(sampleUrl);
+        pathInput.focus();
+        focusArea = 'input';
+        // blessed 会把同一个 \r 派发成 enter + return 两次；第二次进来时
+        // 焦点已回到输入框，会被当成「下一题」直接跳走。这里挡住 300ms。
+        ignoreEnterUntil = Date.now() + 300;
+        renderSampleBtn();
+      }
+
       blessed.box({
         parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
-        content: '  ← 返回分数页   → 下一题   Enter 下一题   ESC 返回分数页',
+        content: '  Tab 切到按钮   ← 返回分数页   → 下一题   Enter 下一题   ESC 返回',
         style: { fg: 'black', bg: 'blue' },
       });
       blessed.box({
         parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
-        content: manual ? '  录音文件链接留空则不带录音提交' : '  录音文件路径留空则不带录音提交',
+        content: '  留空则不带录音提交；示例音频会把标准读音链接填入输入框',
         style: { fg: 'black', bg: 'blue' },
       });
 
@@ -2086,11 +2122,30 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
       const enterGuard = makeEnterGuard();
       function onKeypress(ch, key) {
         if (!key) return;
+
+        if (key.name === 'tab') {
+          focusArea = focusArea === 'input' ? 'button' : 'input';
+          renderSampleBtn();
+          return;
+        }
+        if (focusArea === 'button') {
+          if (key.name === 'enter' || key.name === 'return' || key.name === 'space') {
+            if (enterGuard.ignore()) return;
+            applySample();
+            return;
+          }
+          if (key.name === 'escape') { escHandler(); return; }
+          if (key.name === 'left')   { leftHandler();  return; }
+          if (key.name === 'right')  { rightHandler(); return; }
+          return;
+        }
+
         if (pathInput.handleKey(ch, key)) return;
         if (key.name === 'left')   { leftHandler();  return; }
         if (key.name === 'escape') { escHandler();   return; }
         if (key.name === 'right')  { rightHandler(); return; }
         if (key.name === 'enter' || key.name === 'return') {
+          if (Date.now() < ignoreEnterUntil) return;
           if (enterGuard.ignore()) return;
           enterHandler();
           return;
@@ -2100,6 +2155,7 @@ function showSpeechHomework(speechDetail, onSubmit, onCancel) {
 
       pathInput.setValue(savedAudioPaths[qIdx] || '');
       pathInput.focus();
+      renderSampleBtn();
       screen.render();
     }
 
@@ -2337,23 +2393,27 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel, prepareAudio) {
       function (vals) {
         // 用户填了录音：先交给调用方解析成可直接提交的地址
         // （手动模式原样返回链接；自动模式先把本地文件传上去）
-        function buildAndConfirm(audioPath) {
+        function buildAndConfirm(audioPath, useSample) {
           const built = homework.buildBulkSpokenAnswers(speechDetail, {
-            score:        vals.score,
-            accuracyRate: vals.accuracyRate,
-            audioPath:    audioPath || null,
+            score:          vals.score,
+            accuracyRate:   vals.accuracyRate,
+            audioPath:      audioPath || null,
+            useSampleAudio: !!useSample,
           });
-          confirmAndSubmit(built, vals, audioPath);
+          confirmAndSubmit(built, vals, audioPath, !!useSample);
         }
+
+        // 示例音频：每题用自己的标准读音，不需要上传也不需要填录音
+        if (vals.useSampleAudio) { buildAndConfirm(null, true); return; }
 
         if (vals.audioPath && prepareAudio) {
           Promise.resolve(prepareAudio(vals.audioPath)).then(function (resolved) {
             if (!resolved) return;      // 解析失败：停在输入页让用户改
-            buildAndConfirm(resolved);
+            buildAndConfirm(resolved, false);
           }).catch(function () {});
           return;
         }
-        buildAndConfirm(vals.audioPath || null);
+        buildAndConfirm(vals.audioPath || null, false);
       },
       function () {
         if (onCancel) onCancel();
@@ -2361,7 +2421,7 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel, prepareAudio) {
     );
   }
 
-  function confirmAndSubmit(built, vals, audioPath) {
+  function confirmAndSubmit(built, vals, audioPath, useSample) {
     clearScreen();
 
     const st = built.stats;
@@ -2391,7 +2451,9 @@ function showSpeechBulkSubmit(speechDetail, onSubmit, onCancel, prepareAudio) {
       lines.push('{bold}判对错题:{/bold}  无');
     }
     if (st.total === 0) lines.push('{red-fg}没有可提交的题目{/red-fg}');
-    if (audioPath) {
+    if (useSample) {
+      lines.push('{bold}录音附件:{/bold}  {green-fg}每题使用自己的示例音频{/green-fg}');
+    } else if (audioPath) {
       lines.push('{bold}录音附件:{/bold}  全部朗读/跟读题共用同一个  ' + audioPath);
     } else {
       lines.push('{bold}录音附件:{/bold}  {gray-fg}不附带{/gray-fg}');
@@ -2490,6 +2552,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   let scoreBuf   = '';
   let rateBuf    = '';
   let audioBuf   = '';        // 录音文件路径/链接：所有朗读题共用同一个
+  let useSample  = false;     // 使用示例音频：每题提交自己的标准读音
   let hintMsg    = '';
   let hintKind   = 'error';   // 'error' | 'warn'
   // 初始化为当前时间：从上一页按 Enter 进入本页时，同一个 \r 会被
@@ -2506,7 +2569,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
   const wrap = blessed.box({
     parent: screen,
     top: 'center', left: 'center',
-    width: W, height: 18,
+    width: W, height: 20,
     border: { type: 'line' },
     label: isBatch ? ' 批量提交 ' : ' 一键提交 ',
     tags: true,
@@ -2547,27 +2610,29 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     parent: wrap, top: 11, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'white' },
   });
-  const hintLine = blessed.box({
+  const sampleLine = blessed.box({
     parent: wrap, top: 13, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'white' },
   });
-  const preview = blessed.box({
+  const hintLine = blessed.box({
     parent: wrap, top: 15, left: 2, width: W - 6, height: 1,
+    content: '', tags: true, style: { fg: 'white' },
+  });
+  const preview = blessed.box({
+    parent: wrap, top: 17, left: 2, width: W - 6, height: 1,
     content: '', tags: true, style: { fg: 'cyan' },
   });
 
   blessed.box({
     parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
-    content: HAS_JUDGE
-      ? '  Tab 切换字段   Enter 下一步 / 提交   Backspace 删除   ESC 取消'
-      : '  Tab 切换字段   Enter 下一步 / 提交   Backspace 删除   ESC 取消',
+    content: '  Tab 切换字段   Enter 下一步 / 提交   ←→ 开关示例音频   Backspace 删除   ESC 取消',
     style: { fg: 'black', bg: 'blue' },
   });
   blessed.box({
     parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
     content: isBatch
-      ? '  录音可留空；填一个文件/链接后所有题目共用它。提交过程中请勿关闭'
-      : '  录音可留空；填一个文件/链接后所有题目共用它',
+      ? '  示例音频=每题提交自己的标准读音；开启后忽略录音字段'
+      : '  示例音频=每题提交自己的标准读音；开启后忽略录音字段',
     style: { fg: 'black', bg: 'blue' },
   });
 
@@ -2623,11 +2688,22 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
       );
     }
 
+    // 示例音频开关行
+    const sampleLabel = '示例音频 (每题用自己的):  ';
+    const onOff = useSample ? '{green-fg}‹ 开启 ›{/green-fg}' : '{gray-fg}‹ 关闭 ›{/gray-fg}';
+    if (field === 'sample') {
+      sampleLine.setContent(sampleLabel + cursorBg + (useSample ? '开启' : '关闭') + ' {/white-fg}{/black-bg}');
+    } else {
+      sampleLine.setContent(sampleLabel + onOff);
+    }
+
     // 录音行
     const audioLabel = isManualUpload()
       ? '录音文件链接 (留空=不附带):  '
       : '录音文件路径 (留空=不附带):  ';
-    if (field === 'audio') {
+    if (useSample) {
+      audioLine.setContent(audioLabel + '{gray-fg}已使用示例音频，忽略此字段{/gray-fg}');
+    } else if (field === 'audio') {
       audioLine.setContent(
         audioLabel + cursorBg + (audioBuf || '') + ' {/white-fg}{/black-bg}' +
         (audioBuf === '' ? ' {gray-fg}不附带录音{/gray-fg}' : '')
@@ -2791,7 +2867,8 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
       accuracyRate:   (HAS_JUDGE && rateVal() !== null) ? rateVal() : 1,
       scoreOutOfRange: (s !== null && (s < 0 || s > 100)),
       batch:           isBatch,
-      audioPath:       audioBuf.trim() || null,
+      useSampleAudio:  useSample,
+      audioPath:       useSample ? null : (audioBuf.trim() || null),
     };
     if (onConfirm) onConfirm(out);
   }
@@ -2829,7 +2906,7 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
     if (confirming) return;   // 弹窗期间由 list 自己处理
 
     if (name === 'tab') {
-      const order = HAS_JUDGE ? ['score', 'rate', 'audio'] : ['score', 'audio'];
+      const order = HAS_JUDGE ? ['score', 'rate', 'audio', 'sample'] : ['score', 'audio', 'sample'];
       const i = order.indexOf(field);
       field = order[(i + 1) % order.length];
       hintMsg = '';
@@ -2871,9 +2948,25 @@ function showSpokenBulkInput(info, onConfirm, onCancel) {
         render();
         return;
       }
+      if (field === 'audio') {
+        hintMsg = '';
+        field = 'sample';
+        render();
+        return;
+      }
       finish();
       return;
     }
+    // 示例音频字段：←→ / 空格 开关（Enter 仍是「下一步」）
+    if (field === 'sample') {
+      if (name === 'left' || name === 'right' || name === 'space') {
+        useSample = !useSample;
+        hintMsg = '';
+        render();
+      }
+      return;
+    }
+
     if (name === 'backspace') {
       if (field === 'score')      { scoreBuf = scoreBuf.slice(0, -1); }
       else if (field === 'rate')  { rateBuf  = rateBuf.slice(0, -1);  }
@@ -3240,8 +3333,9 @@ function showBatchConfirm(count, vals, onConfirm, onBack, onCancel) {
     ? (audioPath.length > 42 ? audioPath.slice(0, 39) + '...' : audioPath)
     : '';
   lines.push('  录音附件          →  ' +
-    (audioPath ? '{green-fg}全部朗读题共用{/green-fg}  ' + audioShort
-               : '{gray-fg}不附带{/gray-fg}'));
+    (st.useSampleAudio ? '{green-fg}每题使用自己的示例音频{/green-fg}'
+      : audioPath ? '{green-fg}全部朗读题共用{/green-fg}  ' + audioShort
+                  : '{gray-fg}不附带{/gray-fg}'));
   lines.push('');
   lines.push('{yellow-fg}  提交过程中无法中断，请确认参数无误。{/yellow-fg}');
 

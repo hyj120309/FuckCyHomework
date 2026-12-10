@@ -990,6 +990,37 @@ function clampRate(v, dflt) {
   return Math.min(1, Math.max(0, n));
 }
 
+// ─── 示例音频 ────────────────────────────────────────────────────────────────
+// 服务端返回的 audioUrl 有两种形态：绝对地址（语文词条 / UGC），
+// 或相对路径（英语 question/2026/08/18/10/xxx.mp3）。
+// 相对路径的 base 是 https://bj.download.cycore.cn/（不是 /erm/）。
+const AUDIO_CDN_BASE = 'https://bj.download.cycore.cn/';
+
+function absoluteAudioUrl(u) {
+  if (!u) return '';
+  const v = String(u).trim();
+  if (!v) return '';
+  if (/^https?:\/\//i.test(v)) return v;
+  return AUDIO_CDN_BASE + v.replace(/^\/+/, '');
+}
+
+/**
+ * 一道题自己的示例音频：
+ *   单词题  → 单词读音
+ *   文章题  → 全文音频（英语有）；语文没有全文音频，退回第一句的音频
+ */
+function sampleAudioOf(q) {
+  if (!q) return '';
+  const direct = absoluteAudioUrl(q.audioUrl);
+  if (direct) return direct;
+  const sections = Array.isArray(q.essaySections) ? q.essaySections : [];
+  for (const sec of sections) {
+    const list = Array.isArray(sec.audioUrlList) ? sec.audioUrlList : [];
+    if (list.length) return absoluteAudioUrl(list[0]);
+  }
+  return '';
+}
+
 /**
  * Build a complete answer list from ONE score + ONE accuracy rate.
  *
@@ -1002,9 +1033,10 @@ function clampRate(v, dflt) {
  * 这样正确率既准确又看起来自然。
  *
  * @param {object} speechDetail
- * @param {object} opts - { score, accuracyRate, audioPath }
- *   audioPath: 所有朗读/跟读题共用的录音地址（已上传的 URL），
- *              不传则不带录音附件；判对错题永远不带录音。
+ * @param {object} opts - { score, accuracyRate, audioPath, useSampleAudio }
+ *   audioPath: 所有朗读/跟读题共用的录音地址（已上传的 URL）
+ *   useSampleAudio: 每题使用自己的示例音频（单词读音 / 文章全文），
+ *                   优先级高于 audioPath；判对错题永远不带录音。
  * @returns {{ answers: Array, stats: object }}
  */
 function buildBulkSpokenAnswers(speechDetail, opts) {
@@ -1012,6 +1044,7 @@ function buildBulkSpokenAnswers(speechDetail, opts) {
   const score = clampScore(o.score, 100);
   const rate  = clampRate(o.accuracyRate, 1);
   const sharedAudio = o.audioPath || null;
+  const useSample   = !!o.useSampleAudio;
 
   const entries = [];
   const cats = (speechDetail && speechDetail.hwSpokenCategoryList) || [];
@@ -1059,7 +1092,8 @@ function buildBulkSpokenAnswers(speechDetail, opts) {
       answerType:            q.answerType,
       categoryType:          e.categoryType,
       score:                 manual ? (isOk ? 100 : 0) : score,
-      audioPath:             manual ? null : sharedAudio,
+      audioPath:             manual ? null
+                             : (useSample ? (sampleAudioOf(q) || null) : sharedAudio),
       studentAnswer:         manual && isOk ? (q.answer || '') : '',
       questionContent:       q.kind === 'word' ? (q.wordName || '') : (q.title || ''),
     };
@@ -1106,6 +1140,8 @@ module.exports = {
   answerTypeName,
   summarizeSpokenQuestions,
   buildBulkSpokenAnswers,
+  absoluteAudioUrl,
+  sampleAudioOf,
   normalizeScore,
   clampScore,
   clampRate,
