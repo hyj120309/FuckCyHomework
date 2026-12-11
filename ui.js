@@ -135,6 +135,25 @@ function patchAcsForUtf8(scr) {
 }
 
 function init() {
+  // TUI 模式下任何 console.* 都会直接写到终端，把界面打碎
+  // （备用缓冲区里裸写 = 花屏）。全部重定向到日志文件。
+  const fs = require('fs');
+  const LOG = '/tmp/zhixue_tui.log';
+  const w = function (kind) {
+    return function () {
+      try {
+        const args = Array.prototype.slice.call(arguments).map(function (a) {
+          try { return typeof a === 'string' ? a : JSON.stringify(a); }
+          catch (_) { return String(a); }
+        });
+        fs.appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + kind + ' ' + args.join(' ') + '\n');
+      } catch (_) {}
+    };
+  };
+  console.log = w('log');
+  console.error = w('error');
+  console.warn = w('warn');
+
   screen = blessed.screen({
     smartCSR: true,
     fullUnicode: true,

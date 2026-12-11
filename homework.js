@@ -354,6 +354,12 @@ async function getHomeworkDetail(token, cookies, hwOrId, studentId) {
           if (hwOrId.stateCode !== undefined)       detail.stateCode = hwOrId.stateCode;
           if (hwOrId.isAllowMakeup !== undefined)   detail.isAllowMakeup = hwOrId.isAllowMakeup;
           if (hwOrId.corrected !== undefined)      detail.corrected = hwOrId.corrected;
+          // 详情接口不返回 studentId（拼 H5 URL、重拉详情都要用），
+          // 从传入的列表项继承；hwId/classId 同理兜底
+          if (!detail.studentId && hwOrId.studentId) detail.studentId = hwOrId.studentId;
+          if (!detail.hwId && hwOrId.hwId)           detail.hwId = hwOrId.hwId;
+          if (!detail.classId && hwOrId.classId)     detail.classId = hwOrId.classId;
+          if (detail.type === undefined || detail.type === 0) detail.type = hwOrId.type;
         } else if (detail.stateCode === undefined) {
           // 裸 hwId 调用：从 stuHwStatus 推导（1/2/3=未提交，其余=已提交）
           const sc = Number(item.stuHwStatus);
