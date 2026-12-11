@@ -401,8 +401,7 @@ function typeLabelPlain(hwType) {
 
 // status = completeStatus（0=未完成, 1=已提交）
 // corrected = 人工批改是否全部完成（homework.normalizeHomework 计算）
-function statusLabel(status, corrected, todayPunch) {
-  if (todayPunch) return '待打卡';
+function statusLabel(status, corrected) {
   const s = Number(status);
   if (s === 0) return '待完成';
   if (s === 1) return corrected ? '已批改' : '已提交';
@@ -782,7 +781,7 @@ function showHomeworkList(homeworks, paginationInfo, onSelect, onNextPage, onPre
         padEnd(hw.subject || '', wSubj) + ' | ' +
         padEnd(hw.title || '', wTitle) + ' | ' +
         padEnd(typeLabelPlain(hw.type), wType) + ' | ' +
-        padEnd(statusLabel(hw.status, hw.corrected, hw.todayPunch), wStat) + ' | ' +
+        padEnd(statusLabel(hw.status, hw.corrected), wStat) + ' | ' +
         dl
       );
     });
@@ -1027,7 +1026,7 @@ function showHomeworkDetail(hw, actions, onAction, onBack) {
   const lines = [];
   lines.push('{bold}{cyan-fg}科目:{/cyan-fg}{/bold}  ' + (hw.subjectName || hw.subject || ''));
   lines.push('{bold}{cyan-fg}类型:{/cyan-fg}{/bold}  ' + typeLabel(hw.type));
-  lines.push('{bold}{cyan-fg}状态:{/cyan-fg}{/bold}  ' + '{' + statusColor(hw.status, hw.corrected) + '-fg}' + statusLabel(hw.status, hw.corrected, hw.todayPunch) + '{/' + statusColor(hw.status, hw.corrected) + '-fg}');
+  lines.push('{bold}{cyan-fg}状态:{/cyan-fg}{/bold}  ' + '{' + statusColor(hw.status, hw.corrected) + '-fg}' + statusLabel(hw.status, hw.corrected) + '{/' + statusColor(hw.status, hw.corrected) + '-fg}');
   lines.push('{bold}{cyan-fg}截止:{/cyan-fg}{/bold}  ' +
     (homework.formatDeadlineTime(hw.deadline || hw.endTime) || '未设置'));
   lines.push('{bold}{cyan-fg}教师:{/cyan-fg}{/bold}  ' + (hw.teacherName || hw.teacher || ''));
