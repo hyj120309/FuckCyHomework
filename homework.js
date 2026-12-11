@@ -144,6 +144,9 @@ function normalizeHomework(hw) {
     stateCode:   hw.status,
     // 是否允许补做（H5 地址的 enterStatus/type 参数要用）
     isAllowMakeup: !!hw.isAllowMakeup,
+    canOperation:  !!hw.canOperation,
+    // 每日打卡作业：completeStatus=1 但今天还能打卡（App 的「未完成」含这类）
+    todayPunch:    Number(hw.hwType) === 107 && !!hw.canOperation,
     // 批改完成：人工批改题目全部批完（没有人工题则视为不适用）
     corrected:   Number(hw.manualCorrectQuesCnt || 0) > 0 &&
                  Number(hw.manualCorrectedQuesCnt || 0) >= Number(hw.manualCorrectQuesCnt || 0),
@@ -239,6 +242,11 @@ async function getHomeworkList(token, cookies, options) {
     ? [0, 1]
     : [options.status !== undefined && options.status !== null ? options.status : 0];
 
+  // 待完成视图：打卡类作业是"每天打一次"，completeStatus=1 但今天没打卡
+  // 仍可作答（canOperation=true 且未过期）。官方 App 的「未完成」包含这类，
+  // 服务端却把它们分到 status=1。这里追加探测已提交列表前两页并合并。
+  const mergeTodayPunch = statusValues.length === 1 && statusValues[0] === 0;
+
   // Extract paged result from raw mhw response
   function extractPaged(response) {
     if (!isSuccess(response)) return null;
@@ -286,6 +294,32 @@ async function getHomeworkList(token, cookies, options) {
       }
     } catch (_) {
       // continue to next status
+    }
+  }
+
+  // 合并「今日待打卡」：已提交列表里 107 且 canOperation 且未过期的作业
+  if (mergeTodayPunch) {
+    const now = Date.now();
+    for (let pg = 1; pg <= 2; pg++) {
+      try {
+        const params = buildMhwParams({ page: pg, pageSize: 50, status: 1 });
+        const response = await api.mhwRequest(URLS.list, token, params, cookies);
+        const paged = extractPaged(response);
+        if (!paged) break;
+        paged.content.forEach(function (hw) {
+          if (Number(hw.hwType) !== 107 || !hw.canOperation) return;
+          if (!(hw.endTime > now)) return;
+          const norm = normalizeHomework(hw);
+          // 官方 App 把这类显示为「未完成」：今天还没打卡
+          norm.status = 0;
+          norm.todayPunch = true;
+          merged.set(norm.id || JSON.stringify(hw), norm);
+          retTotalElements += 1;
+        });
+        if (pg * 50 >= (paged.totalElements || 0)) break;
+      } catch (_) {
+        break;
+      }
     }
   }
 
@@ -357,6 +391,7 @@ async function getHomeworkDetail(token, cookies, hwOrId, studentId) {
           if (hwOrId.stateCode !== undefined)       detail.stateCode = hwOrId.stateCode;
           if (hwOrId.isAllowMakeup !== undefined)   detail.isAllowMakeup = hwOrId.isAllowMakeup;
           if (hwOrId.corrected !== undefined)      detail.corrected = hwOrId.corrected;
+          if (hwOrId.todayPunch)                   detail.todayPunch = true;
           // 详情接口不返回 studentId（拼 H5 URL、重拉详情都要用），
           // 从传入的列表项继承；hwId/classId 同理兜底
           if (!detail.studentId && hwOrId.studentId) detail.studentId = hwOrId.studentId;
