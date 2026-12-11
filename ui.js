@@ -1910,9 +1910,13 @@ function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
     } else {
       const lines = atts.map(function (a, i) {
         const mark = i === sel ? '{black-fg}{yellow-bg} > {/yellow-bg}{/black-fg}' : '   ';
-        const desc2 = a.kind === 'text'
-          ? '[文本] ' + (a.text || '').slice(0, 40)
-          : '[' + (TYPE_NAME[a.fileType] || '文件') + '] ' + (a.name || a.path || '');
+        let desc2;
+        if (a.kind === 'text') {
+          const t = a.text || '';
+          desc2 = t.trim() ? '[文本] ' + t.slice(0, 40) : '[文本] (' + t.length + ' 个空白字符)';
+        } else {
+          desc2 = '[' + (TYPE_NAME[a.fileType] || '文件') + '] ' + (a.name || a.path || '');
+        }
         return mark + ' ' + desc2;
       });
       listBox.setContent(lines.join('\n'));
@@ -1965,8 +1969,9 @@ function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
   function promptAddText() {
     showInputPopup('添加打卡文本', '输入打卡内容（如朗读感想）:',
       function (input) {
-        const t = String(input || '').trim();
-        if (t) atts.push({ kind: 'text', text: t, fileType: 5 });
+        // 不 trim：用户可以只打卡一个空格（输入了任何字符就算有效内容）
+        const t = String(input || '');
+        if (t.length) atts.push({ kind: 'text', text: t, fileType: 5 });
         rerender();
       },
       function () { rerender(); });
@@ -1988,7 +1993,9 @@ function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
     showConfirmDialog('提交打卡', [
       '将提交 ' + atts.length + ' 项打卡内容：',
     ].concat(atts.slice(0, 5).map(function (a) {
-      return '  - ' + (a.kind === 'text' ? '[文本] ' + a.text.slice(0, 30) : (a.name || a.path));
+      if (a.kind !== 'text') return '  - ' + (a.name || a.path);
+      const t = a.text || '';
+      return '  - ' + (t.trim() ? '[文本] ' + t.slice(0, 30) : '[文本] (' + t.length + ' 个空白字符)');
     })).concat(atts.length > 5 ? ['  ...'] : []), function onYes() {
       cleanup();
       onSubmit(atts.slice());
