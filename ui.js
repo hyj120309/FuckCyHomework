@@ -1325,7 +1325,7 @@ function showInputPopup(title, prompt, onConfirm, onCancel) {
  * 默认焦点在「取消」上，需要 Tab 切到确认——防止手滑直接回车删掉。
  * ESC 等同取消。
  */
-function showConfirmDialog(title, messageLines, onYes, onNo, yesLabel) {
+function showConfirmDialog(title, messageLines, onYes, onNo, yesLabel, defaultYes) {
   clearScreen();
   const lines = Array.isArray(messageLines) ? messageLines : [String(messageLines || '')];
 
@@ -1350,34 +1350,31 @@ function showConfirmDialog(title, messageLines, onYes, onNo, yesLabel) {
     });
   });
 
+  // 不用 blessed Button 的焦点机制：focus() 在整页重绘后不可靠
+  //（screen.focused 会挂着已 detach 的旧按钮，Enter 全被死对象吃掉，
+  // 表现为"再提交就卡住"）。改为自管选中 + screen 级按键。
   const half = Math.floor(box.width / 2);
-  const yesBtn = blessed.button({
+  const yesLabelStr = ' ' + (yesLabel || '确认删除') + ' ';
+  const noLabelStr = '  取消  ';
+  let sel = defaultYes ? 0 : 1;    // 0=确认 1=取消
+
+  const yesBtn = blessed.box({
     parent: box,
     top: lines.length + 2,
     left: Math.max(2, half - 13),
     width: 12,
     height: 1,
-    content: ' ' + (yesLabel || '确认删除') + ' ',
     align: 'center',
-    style: {
-      fg: 'white',
-      bg: 'red',
-      focus: { bg: 'yellow', bold: true },
-    },
+    tags: true,
   });
-  const noBtn = blessed.button({
+  const noBtn = blessed.box({
     parent: box,
     top: lines.length + 2,
     left: half + 2,
     width: 8,
     height: 1,
-    content: '  取消  ',
     align: 'center',
-    style: {
-      fg: 'black',
-      bg: 'cyan',
-      focus: { bg: 'yellow', bold: true },
-    },
+    tags: true,
   });
 
   blessed.text({
@@ -1388,37 +1385,43 @@ function showConfirmDialog(title, messageLines, onYes, onNo, yesLabel) {
     style: { fg: 'gray' },
   });
 
+  function renderBtns() {
+    yesBtn.setContent(sel === 0
+      ? '{black-fg}{yellow-bg}{bold}' + yesLabelStr + '{/bold}{/yellow-bg}{/black-fg}'
+      : '{white-fg}{red-bg}' + yesLabelStr + '{/red-bg}{/white-fg}');
+    noBtn.setContent(sel === 1
+      ? '{black-fg}{yellow-bg}{bold}' + noLabelStr + '{/bold}{/yellow-bg}{/black-fg}'
+      : '{black-fg}{cyan-bg}' + noLabelStr + '{/cyan-bg}{/black-fg}');
+    screen.render();
+  }
+
   let done = false;
-  const focusOrder = [noBtn, yesBtn];   // 默认焦点：取消
-  let focusIdx = 0;
+  const enterGuard = makeEnterGuard();
 
   function fire(isYes) {
     if (done) return;
     done = true;
-    screen.unkey(['escape'], escHandler);
+    cleanup();
     if (isYes) { if (onYes) onYes(); } else { if (onNo) onNo(); }
   }
 
-  function nextFocus() {
-    focusIdx = (focusIdx + 1) % focusOrder.length;
-    focusOrder[focusIdx].focus();
-    screen.render();
+  function tabHandler()  { sel = 1 - sel; renderBtns(); }
+  function enterHandler() {
+    if (enterGuard.ignore()) return;
+    fire(sel === 0);
+  }
+  function escHandler()   { fire(false); }
+  function cleanup() {
+    screen.unkey(['tab'], tabHandler);
+    screen.unkey(['enter', 'return'], enterHandler);
+    screen.unkey(['escape'], escHandler);
   }
 
-  // 只绑 press：blessed Button 在 Enter/空格时自动触发 press，
-  // 再绑 key(['enter']) 会一次回车触发两次
-  yesBtn.on('press', function () { fire(true); });
-  noBtn.on('press', function () { fire(false); });
-  yesBtn.key(['tab'], nextFocus);
-  noBtn.key(['tab'], nextFocus);
-
-  function escHandler() {
-    fire(false);
-  }
+  screen.key(['tab'], tabHandler);
+  screen.key(['enter', 'return'], enterHandler);
   screen.key(['escape'], escHandler);
 
-  focusOrder[focusIdx].focus();
-  screen.render();
+  renderBtns();
 }
 
 // ─────────────────────────────────────────────
@@ -1991,7 +1994,7 @@ function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
       onSubmit(atts.slice());
     }, function onNo() {
       rerender();
-    }, '确认提交');
+    }, '确认提交', true);
   }
 
   function rerender() {
