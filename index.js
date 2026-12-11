@@ -592,6 +592,23 @@ async function handleHomeworkAction(action, hw) {
         return;
       }
 
+      // 今日已打卡则不允许重复提交（服务端 showDatailStatus=5 是"今日已提交"，
+      // 再提交只会返回「资源未找到」）
+      const recs0 = clockDetail.hwClockRecordPreviewResponses || [];
+      const todayStart = new Date().setHours(0, 0, 0, 0);
+      const todayRec = recs0.filter(function (r) {
+        return Number(r.submittedTime) >= todayStart;
+      })[0];
+      if (todayRec) {
+        const t = new Date(Number(todayRec.submittedTime));
+        await ui.showNotificationAndWait(
+          '今日已打卡（' + t.toLocaleString('zh-CN') + '），无法重复提交',
+          'error', 4000
+        );
+        showHomeworkDetailScreen(hw);
+        return;
+      }
+
       ui.showClockHomework(clockDetail, [], async function onSubmit(items) {
         // 逐项解析：文本直接成 DTO；文件按上传方式解析 URL
         const loader2 = ui.showLoading('处理打卡内容...');
@@ -600,10 +617,12 @@ async function handleHomeworkAction(action, hw) {
           let sort = 0;
           for (const item of items) {
             if (item.kind === 'text') {
+              // 文本附件：App 只传这 7 个字段（不含 name/size/convertedId/
+              // extensionName）——多传空 name 会被服务端当成"资源"去查，
+              // 返回「资源未找到」。
               attachmentDTOs.push({
                 fileType: 5, sourceType: 1, path: '', sort: sort++,
                 description: item.text, videoDuration: 0, videoCoverUrl: '',
-                name: '', size: 0, convertedId: '', extensionName: '',
               });
             } else {
               const url = await resolveAudioInput(item.path, hw.hwId);
@@ -628,9 +647,12 @@ async function handleHomeworkAction(action, hw) {
           return;
         }
 
-        const clock = clockDetail.hwClockDetailResponse || {};
-        const type = Number(clockDetail.releaseStatus) === 4 ? 3
-          : (hw.isAllowMakeup ? 3 : 1);
+        // type: 1=作答 2=重做 3=补做
+        // 单次任务（taskShowName="单次任务"）的 H5 分支不带 recordId/doDate，
+        // 只按过期与否选 type：未过期=1(作答)，已过期且允许补做=3(补做)。
+        const endTime = Number(clockDetail.endTime) || 0;
+        const expired = endTime > 0 && Date.now() > endTime;
+        const type = expired ? 3 : 1;
         loader2.hide();
 
         const submitLoader = ui.showLoading('提交打卡...');

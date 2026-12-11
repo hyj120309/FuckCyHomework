@@ -1857,6 +1857,10 @@ function showSettings(config, onSave, onBack) {
  */
 function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
   clearScreen();
+  // 强制全量重绘：clearScreen 只 detach 控件，blessed 内部 diff 状态
+  // （olines）还留着上一屏的行，新旧行部分相同时会按 cell diff 更新，
+  // 产生字符级残影（时段行混入上一屏的截止时间片段）。
+  screen.alloc();
   detail = detail || {};
   let sel = typeof selInit === 'number' ? selInit : 0;
   const enterGuard = makeEnterGuard();
@@ -1880,6 +1884,18 @@ function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
     style: { border: { fg: 'cyan' } },
   });
 
+  // 按显示宽度截断（中文 2 列）：截 38 个全角字符以内，避免超宽折行
+  // 把后面的行挤乱（表现为时段行/资料行串位）。
+  function clipCn(text, maxCols) {
+    let w = 0, out = '';
+    for (const ch of String(text || '')) {
+      const cw = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 2 : 1;
+      if (w + cw > maxCols) return out + '…';
+      out += ch; w += cw;
+    }
+    return out;
+  }
+
   const period = clock.daysBeginTime && clock.daysEndTime
     ? (clock.daysBeginTime + ' - ' + clock.daysEndTime + ' / ' + (clock.answerUnit || '天'))
     : '';
@@ -1887,7 +1903,7 @@ function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
     ? topicAtts.map(function (a, i) { return '  [' + (i + 1) + '] ' + a.name + ' (' + (a.extensionName || '') + ')'; })
     : [];
   infoBox.setContent([
-    '{bold}要求:{/bold}  ' + desc.replace(/\n/g, ' ').slice(0, 60),
+    '{bold}要求:{/bold}  ' + clipCn(desc.replace(/\n/g, ' '), (screen.width || 80) - 12),
     period ? '{bold}时段:{/bold}  ' + period : '',
     topicAtts.length ? '{bold}老师资料:{/bold}' : '',
   ].concat(topicLines).filter(Boolean).join('\n'));

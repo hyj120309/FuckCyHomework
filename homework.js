@@ -553,7 +553,19 @@ async function submitClockHomework(token, cookies, hw, opts) {
     const res = await api.mhwRequest(URLS.clockSubmit, token, body, cookies);
     const d = res && res.data;
     if (d && d.code === '000000') return { success: true, message: '提交成功' };
-    return { success: false, message: (d && (d.info || d.detail)) || '提交失败' };
+    // 失败时把完整报文与响应落到日志，便于定位服务端校验点
+    try {
+      require('fs').appendFileSync('/tmp/zhixue_tui.log',
+        '[' + new Date().toISOString() + '] CLOCK_SUBMIT_FAIL\n' +
+        '  request = ' + JSON.stringify(body) + '\n' +
+        '  response = ' + JSON.stringify(d) + '\n');
+    } catch (_) {}
+    return {
+      success: false,
+      message: (d && (d.info || d.detail)) || '提交失败',
+      code:    d && d.code,
+      raw:     d,
+    };
   } catch (err) {
     return { success: false, message: (err && err.message) || '提交失败' };
   }
