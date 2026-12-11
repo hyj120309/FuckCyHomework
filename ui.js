@@ -154,6 +154,22 @@ function init() {
   console.error = w('error');
   console.warn = w('warn');
 
+  // 进程级兜底：未捕获的异常/拒绝一律落日志并留在 TUI 里提示，
+  // 绝不静默退出（真机上曾表现为"程序自己退出，未见到任何报错"）
+  const crash = function (kind, err) {
+    try {
+      fs.appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + kind + ' ' +
+        ((err && err.stack) || String(err)) + '\n');
+    } catch (_) {}
+    try {
+      if (screen) {
+        showNotification('发生错误: ' + ((err && err.message) || kind) + '（详情见 /tmp/zhixue_tui.log）', 'error', 5000);
+      }
+    } catch (_) {}
+  };
+  process.on('uncaughtException', function (err) { crash('UNCAUGHT', err); });
+  process.on('unhandledRejection', function (err) { crash('UNHANDLED', err); });
+
   screen = blessed.screen({
     smartCSR: true,
     fullUnicode: true,
@@ -1110,12 +1126,20 @@ screen.key(['escape'], escHandler);
  * 等用户按 Enter 后调用 onClose 恢复界面。
  */
 function showRawText(title, content, onClose) {
-  // 1. 暂停 blessed（释放终端控制权）
+  // blessed 的 screen 开着 useBuffer：program.xxx() 的控制序列都先进
+  // 内部缓冲，flush() 时才真正写到终端。所以：
+  //  1) 先把缓冲里残留的输出发干净
+  //  2) 切 normal buffer 后必须立刻 flush，让 1049l 真正到达终端
+  // 否则裸文本会写进"还是 alternate buffer"的屏幕，随后任何一次
+  // render()→flush 把压着的 1049l 发出去，URL 整页被切没 —— 表现为
+  // "TUI 消失后什么都没显示"。
+  screen.program.flush();
   screen.program.showCursor();
-  screen.program.normalBuffer();
   screen.program.disableMouse();
+  screen.program.normalBuffer();
+  screen.program.flush();      // ← 关键：让缓冲区切换立即生效
 
-  // 2. 清屏并输出裸文本
+  // 2. 清屏并输出裸文本（此时已在 normal buffer）
   process.stdout.write('\x1b[2J\x1b[H'); // clear
   const sep = '─'.repeat(60);
   process.stdout.write('\n' + sep + '\n');
@@ -1134,13 +1158,16 @@ function showRawText(title, content, onClose) {
   });
   rl.once('line', function () {
     rl.close();
-    // 4. 恢复 blessed
+    // rl.close() 内部会 process.stdin.pause()——blessed 靠 stdin 读键并保持
+    // 事件循环存活，一暂停，循环空掉，Node 直接干净退出（code 0、无任何
+    // 报错，表现为"程序自己退出了"）。必须立刻恢复。
+    if (process.stdin.isTTY) process.stdin.resume();
+    // 4. 恢复 blessed：切回 alternate buffer 的序列也要 flush 立即生效，
+    //    再 alloc() 强制全量重绘（否则 render 认为无变化，留残影）
     screen.program.alternateBuffer();
     screen.program.enableMouse();
     screen.program.hideCursor();
-    // alloc() 丢弃内部 diff 状态（olines/lines），
-    // 否则 render() 认为屏幕没变、什么都不画，
-    // 切回的 buffer 上残留着裸文本页的内容（残影）。
+    screen.program.flush();     // ← 切回 alt buffer 立即生效
     screen.alloc();
     screen.render();
     if (onClose) onClose();
