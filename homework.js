@@ -139,6 +139,8 @@ function normalizeHomework(hw) {
                  : (hw.stuHwStatus !== undefined ? hw.stuHwStatus : 0)),
     // 原始作业状态码，拼 H5 地址时要用
     stateCode:   hw.status,
+    // 是否允许补做（H5 地址的 enterStatus/type 参数要用）
+    isAllowMakeup: !!hw.isAllowMakeup,
     // 批改完成：人工批改题目全部批完（没有人工题则视为不适用）
     corrected:   Number(hw.manualCorrectQuesCnt || 0) > 0 &&
                  Number(hw.manualCorrectedQuesCnt || 0) >= Number(hw.manualCorrectQuesCnt || 0),
@@ -727,21 +729,70 @@ function classifyHwType(hwType) {
  * @param {string} token
  * @returns {string}
  */
+/**
+ * 生成作业的 H5 地址。路由表逐条对齐 App（router/a.java + router/b.java，
+ * release 基址 https://mhw.zhixue.com/zhixuestudent）。
+ *
+ * enterStatus / answerStatus / type 参数：1=作答 2=重做 3=补做 4=过期
+ */
 function buildH5Url(hw, token) {
-  const BASE  = 'https://mhw.zhixue.com/zhixuestudent';
-  const hwType = hw.type;
-  let path;
+  const BASE   = 'https://mhw.zhixue.com/zhixuestudent';
+  const hwType = Number(hw.type);
+  const hwId   = hw.hwId || '';
+  const stuHwId = hw.id || '';
+  const studentId = hw.studentId || '';
 
-  if (hwType === 114 || hwType === 115) {
-    // 智作文专属路由
-    path = `/views/index.html#/wisdom-essay-answer?hwId=${hw.hwId}&classId=${hw.classId}&hwType=${hwType}&hwStateCode=${hw.stateCode !== undefined ? hw.stateCode : hw.status}&stuHwId=${hw.id}`;
-  } else {
-    // 通用答题卡/语音/打卡
-    path = `/views/exercises-work/exercises-work-home.html#/?hwId=${hw.hwId}&stuHwId=${hw.id}&hwType=${hwType}&studentId=${hw.studentId}&classId=${hw.classId}`;
+  const stateCode = hw.stateCode !== undefined ? Number(hw.stateCode) : 1;
+  let st = 1;
+  if (stateCode === 4) st = 4;
+  else if (hw.isAllowMakeup) st = 3;
+
+  let path;
+  switch (hwType) {
+    case 107:
+      // 新打卡：learningTask/topic.html#/reply
+      path = '/views/learningTask/topic.html#/reply?hwId=' + hwId +
+             '&stuHwId=' + stuHwId + '&studentId=' + studentId +
+             '&enterStatus=' + st + '&showFile=1';
+      break;
+    case 105: {
+      // 答题卡：answerSheet/reply.html#/briefInfo（type 空串=正常作答）
+      // App 模板自带 &token=%s，这里跟着拼
+      path = '/views/answerSheet/reply.html#/briefInfo?hwId=' + hwId +
+             '&stuHwId=' + stuHwId + '&studentId=' + studentId +
+             '&type=' + (st === 2 ? 'redo' : st === 3 ? 'makeup' : st === 4 ? 'expire' : '') +
+             '&token=' + encodeURIComponent(token || '');
+      break;
+    }
+    case 104:
+      path = '/views/classIndividLearn/class-individ-topic.html#/?homeWorkId=' + hwId +
+             '&stuHwId=' + stuHwId + '&answerStatus=' + st + '&studentId=' + studentId;
+      break;
+    case 106:
+      path = '/views/examIndividLearn/exam-individ-topic.html#/?homeWorkId=' + hwId +
+             '&stuHwId=' + stuHwId + '&answerStatus=' + st + '&studentId=' + studentId;
+      break;
+    case 100:
+    case 101:
+      path = '/views/stage-review/class-mistakes-topic.html?homeWorkId=' + hwId +
+             '&stuHwId=' + stuHwId + '&studentId=' + studentId;
+      break;
+    case 114:
+    case 115:
+      // 智作文
+      path = '/views/index.html#/wisdom-essay-answer?hwId=' + hwId + '&classId=' + (hw.classId || '') +
+             '&hwType=' + hwType + '&hwStateCode=' + stateCode + '&stuHwId=' + stuHwId;
+      break;
+    default:
+      // 通用（110 语音 / 103 等）：exercises-work-home.html
+      path = '/views/exercises-work/exercises-work-home.html#/?hwId=' + hwId +
+             '&stuHwId=' + stuHwId + '&hwType=' + hwType +
+             '&studentId=' + studentId + '&classId=' + (hw.classId || '');
+      break;
   }
 
   let url = BASE + path;
-  if (token) url += (path.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  if (token && hwType !== 105) url += '&token=' + encodeURIComponent(token);
   return url;
 }
 

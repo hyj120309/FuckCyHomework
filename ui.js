@@ -1107,13 +1107,22 @@ function showRawText(title, content, onClose) {
 
   // 3. 等待 Enter
   const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  // terminal:false —— 关键！默认 readline 会把终端切成 cooked 模式
+  // （关闭 rawMode、打开回显），blessed 以为 raw 还开着，
+  // 之后每次按键都回显到屏幕上，界面立刻炸掉。
+  const rl = readline.createInterface({
+    input: process.stdin, output: process.stdout, terminal: false,
+  });
   rl.once('line', function () {
     rl.close();
     // 4. 恢复 blessed
     screen.program.alternateBuffer();
     screen.program.enableMouse();
     screen.program.hideCursor();
+    // alloc() 丢弃内部 diff 状态（olines/lines），
+    // 否则 render() 认为屏幕没变、什么都不画，
+    // 切回的 buffer 上残留着裸文本页的内容（残影）。
+    screen.alloc();
     screen.render();
     if (onClose) onClose();
   });
