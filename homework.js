@@ -343,7 +343,24 @@ async function getHomeworkDetail(token, cookies, hwOrId, studentId) {
       }
 
       if (item) {
-        return normalizeHomeworkDetail(item);
+        const detail = normalizeHomeworkDetail(item);
+
+        // 详情接口没有 completeStatus，只有 stuHwStatus（hwStateCode 语义：
+        // 1=进行中、5/6/7=已提交后各状态）。normalizeHomework 的兜底链会把
+        // stuHwStatus=1 误当成「已提交」。调用方传入的是列表项（含权威的
+        // completeStatus/stateCode/isAllowMakeup），用它覆盖。
+        if (hwOrId && typeof hwOrId === 'object') {
+          if (hwOrId.status !== undefined)          detail.status = hwOrId.status;
+          if (hwOrId.stateCode !== undefined)       detail.stateCode = hwOrId.stateCode;
+          if (hwOrId.isAllowMakeup !== undefined)   detail.isAllowMakeup = hwOrId.isAllowMakeup;
+          if (hwOrId.corrected !== undefined)      detail.corrected = hwOrId.corrected;
+        } else if (detail.stateCode === undefined) {
+          // 裸 hwId 调用：从 stuHwStatus 推导（1/2/3=未提交，其余=已提交）
+          const sc = Number(item.stuHwStatus);
+          detail.status = (sc >= 1 && sc <= 4) ? 0 : 1;
+        }
+
+        return detail;
       }
     }
   } catch (err) {
