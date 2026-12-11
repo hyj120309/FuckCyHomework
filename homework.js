@@ -31,6 +31,9 @@ const URLS = {
   spokenSubmit:   'https://mhw.zhixue.com/hw/spoken/submit/answer',
   // 官方 App 提交前会先调这个钩子（反编译确认，返回值忽略）
   spokenPreSubmit: 'https://mhw.zhixue.com/hw/spoken/pre/submit/answer',
+  // 107 新打卡（H5 逆向自 learningTask/topic.js 的接口表）
+  clockDetail: 'https://mhw.zhixue.com/hw/clock/answer/getClockHomeworkDetail',
+  clockSubmit: 'https://mhw.zhixue.com/hw/clock/answer/submit',
 };
 
 const SUBJECT_COLORS = {
@@ -458,6 +461,66 @@ async function submitNewPlatform(token, cookies, hw, opts) {
     return { success: false, message: info };
   } catch (err) {
     return { success: false, message: err && err.message ? err.message : '提交失败' };
+  }
+}
+
+/**
+ * 107 新打卡：打卡详情
+ * POST /hw/clock/answer/getClockHomeworkDetail {hwId, stuHwId}
+ * 返回 title/description/hwTopicAttachments(老师资料)/hwClockDetailResponse(打卡设置)
+ */
+async function getClockHomeworkDetail(token, cookies, hw) {
+  try {
+    const res = await api.mhwRequest(URLS.clockDetail, token,
+      { hwId: hw.hwId, stuHwId: hw.id }, cookies);
+    const d = res && res.data;
+    if (d && d.code === '000000' && d.result) return d.result;
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * 扩展名 → 打卡 fileType（逆向自 topic.js 的 attachmentDTO）：
+ *   1=照片 2=音频 3=视频 4=其他文件 5=纯文本
+ */
+function clockFileTypeOf(name) {
+  const m = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+  const ext = m ? m[1] : '';
+  if (['jpg','jpeg','png','gif','webp','bmp','heic'].indexOf(ext) !== -1) return 1;
+  if (['mp3','wav','m4a','aac','amr','wma'].indexOf(ext) !== -1) return 2;
+  if (['mp4','mov','avi','mkv','3gp','flv'].indexOf(ext) !== -1) return 3;
+  return 4;
+}
+
+/**
+ * 107 新打卡：提交打卡
+ * POST /hw/clock/answer/submit
+ * params = { attachmentDTOs, type, hwId, stuHwId [, recordId, doDate] }
+ * attachmentDTO = { fileType, sourceType:1, path, sort, description,
+ *                   videoDuration:0, videoCoverUrl:'', name, size,
+ *                   convertedId:'', extensionName }
+ * type: 1=作答 2=重做 3=补做
+ */
+async function submitClockHomework(token, cookies, hw, opts) {
+  const o = opts || {};
+  const body = {
+    attachmentDTOs: o.attachments || [],
+    type:          o.type || 1,
+    hwId:          hw.hwId,
+    stuHwId:       hw.id,
+  };
+  if (o.recordId) body.recordId = o.recordId;
+  if (o.doDate)    body.doDate    = o.doDate;
+
+  try {
+    const res = await api.mhwRequest(URLS.clockSubmit, token, body, cookies);
+    const d = res && res.data;
+    if (d && d.code === '000000') return { success: true, message: '提交成功' };
+    return { success: false, message: (d && (d.info || d.detail)) || '提交失败' };
+  } catch (err) {
+    return { success: false, message: (err && err.message) || '提交失败' };
   }
 }
 
@@ -1432,6 +1495,9 @@ module.exports = {
   submitNewPlatform,
   submitOldPlatform,
   submitAnswerCard,
+  getClockHomeworkDetail,
+  submitClockHomework,
+  clockFileTypeOf,
   flattenAnswerCardQuestions,
   isNewPlatform,
   submitH5Answer,

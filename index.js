@@ -480,7 +480,10 @@ async function showHomeworkDetailScreen(hwItem) {
       actions = ['一键提交', '完成语音作业', '在浏览器打开', '返回'];
       break;
     case 'punchcard':
-      actions = ['在浏览器打开', '上传打卡文件', '返回'];
+      // 13 旧打卡：原生页（无文本输入）；107 新打卡：本客户端直连
+      actions = Number(hw.type) === 107
+        ? ['完成打卡', '上传打卡文件', '在浏览器打开', '返回']
+        : ['上传打卡文件', '在浏览器打开', '返回'];
       break;
     case 'paper':
       actions = ['在浏览器打开', '返回'];
@@ -578,6 +581,79 @@ async function handleHomeworkAction(action, hw) {
     case '返回':
       showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
       break;
+
+    case '完成打卡': {
+      const loader = ui.showLoading('获取打卡详情...');
+      const clockDetail = await homework.getClockHomeworkDetail(state.token, state.cookies, hw);
+      loader.hide();
+      if (!clockDetail) {
+        ui.showNotification('获取打卡详情失败', 'error');
+        showHomeworkDetailScreen(hw);
+        return;
+      }
+
+      ui.showClockHomework(clockDetail, [], async function onSubmit(items) {
+        // 逐项解析：文本直接成 DTO；文件按上传方式解析 URL
+        const loader2 = ui.showLoading('处理打卡内容...');
+        const attachmentDTOs = [];
+        try {
+          let sort = 0;
+          for (const item of items) {
+            if (item.kind === 'text') {
+              attachmentDTOs.push({
+                fileType: 5, sourceType: 1, path: '', sort: sort++,
+                description: item.text, videoDuration: 0, videoCoverUrl: '',
+                name: '', size: 0, convertedId: '', extensionName: '',
+              });
+            } else {
+              const url = await resolveAudioInput(item.path, hw.hwId);
+              if (!url) {
+                loader2.hide();
+                ui.showNotification('无法获取: ' + (item.name || item.path), 'error');
+                showHomeworkDetailScreen(hw);
+                return;
+              }
+              attachmentDTOs.push({
+                fileType: item.fileType, sourceType: 1, path: url, sort: sort++,
+                description: '', videoDuration: 0, videoCoverUrl: '',
+                name: item.name || '', size: item.size || 0,
+                convertedId: '', extensionName: (item.name || '').split('.').pop() || '',
+              });
+            }
+          }
+        } catch (e) {
+          loader2.hide();
+          ui.showNotification('处理失败: ' + e.message, 'error');
+          showHomeworkDetailScreen(hw);
+          return;
+        }
+
+        const clock = clockDetail.hwClockDetailResponse || {};
+        const type = Number(clockDetail.releaseStatus) === 4 ? 3
+          : (hw.isAllowMakeup ? 3 : 1);
+        loader2.hide();
+
+        const submitLoader = ui.showLoading('提交打卡...');
+        let result = null;
+        try {
+          result = await homework.submitClockHomework(state.token, state.cookies, hw, {
+            attachments: attachmentDTOs, type,
+          });
+        } catch (_) {}
+        submitLoader.hide();
+
+        if (result && result.success) {
+          await ui.showNotificationAndWait('打卡提交成功！', 'success');
+          showHomeworkListScreen(state.currentSubjectId, state.currentSubjectName, state.currentPage);
+        } else {
+          ui.showNotification('提交失败: ' + (result ? result.message : '未知错误'), 'error');
+          showHomeworkDetailScreen(hw);
+        }
+      }, function onCancel() {
+        showHomeworkDetailScreen(hw);
+      });
+      break;
+    }
 
     case '在浏览器打开': {
       const url = homework.buildH5Url(hw, state.token);

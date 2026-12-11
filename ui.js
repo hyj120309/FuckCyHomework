@@ -1325,7 +1325,7 @@ function showInputPopup(title, prompt, onConfirm, onCancel) {
  * 默认焦点在「取消」上，需要 Tab 切到确认——防止手滑直接回车删掉。
  * ESC 等同取消。
  */
-function showConfirmDialog(title, messageLines, onYes, onNo) {
+function showConfirmDialog(title, messageLines, onYes, onNo, yesLabel) {
   clearScreen();
   const lines = Array.isArray(messageLines) ? messageLines : [String(messageLines || '')];
 
@@ -1357,7 +1357,7 @@ function showConfirmDialog(title, messageLines, onYes, onNo) {
     left: Math.max(2, half - 13),
     width: 12,
     height: 1,
-    content: ' 确认删除 ',
+    content: ' ' + (yesLabel || '确认删除') + ' ',
     align: 'center',
     style: {
       fg: 'white',
@@ -1837,6 +1837,187 @@ function showSettings(config, onSave, onBack) {
 
   newUsernameInput.focus();
   screen.render();
+}
+
+// ─────────────────────────────────────────────
+// showClockHomework —— 107 新打卡作答页
+// ─────────────────────────────────────────────
+
+/**
+ * 打卡作答页：查看要求 + 管理附件（多文件/多文本）+ 提交。
+ *
+ * @param {object} detail  - getClockHomeworkDetail 的 result
+ * @param {Array}  initial - 初始附件 [{kind:'file'|'text', name, path, text}]
+ * @param {function} onSubmit(attachments) - 返回确认后的附件列表
+ * @param {function} onCancel
+ */
+function showClockHomework(detail, initial, onSubmit, onCancel, selInit) {
+  clearScreen();
+  detail = detail || {};
+  let sel = typeof selInit === 'number' ? selInit : 0;
+  const enterGuard = makeEnterGuard();
+
+  const title = detail.title || '打卡作业';
+  const desc  = detail.description || '暂无要求';
+  const clock = detail.hwClockDetailResponse || {};
+  const topicAtts = detail.hwTopicAttachments || [];
+
+  const header = blessed.box({
+    parent: screen, top: 0, left: 0, width: '100%', height: 1,
+    content: '  打卡: ' + title,
+    style: { fg: 'black', bg: 'cyan', bold: true },
+  });
+
+  const infoBox = blessed.box({
+    parent: screen, top: 1, left: 0, width: '100%', height: 8,
+    border: { type: 'line' }, label: ' 打卡要求 ',
+    scrollable: true, alwaysScroll: true, keys: true,
+    tags: true, padding: { left: 1, right: 1 },
+    style: { border: { fg: 'cyan' } },
+  });
+
+  const period = clock.daysBeginTime && clock.daysEndTime
+    ? (clock.daysBeginTime + ' - ' + clock.daysEndTime + ' / ' + (clock.answerUnit || '天'))
+    : '';
+  const topicLines = topicAtts.length
+    ? topicAtts.map(function (a, i) { return '  [' + (i + 1) + '] ' + a.name + ' (' + (a.extensionName || '') + ')'; })
+    : [];
+  infoBox.setContent([
+    '{bold}要求:{/bold}  ' + desc.replace(/\n/g, ' ').slice(0, 60),
+    period ? '{bold}时段:{/bold}  ' + period : '',
+    topicAtts.length ? '{bold}老师资料:{/bold}' : '',
+  ].concat(topicLines).filter(Boolean).join('\n'));
+
+  // 附件列表
+  const listBox = blessed.box({
+    parent: screen, top: 9, left: 0, width: '100%', height: '100%-13',
+    border: { type: 'line' }, label: ' 我的打卡内容 ',
+    scrollable: true, alwaysScroll: true, keys: true,
+    tags: true, padding: { left: 1, right: 1 },
+    style: { border: { fg: 'green' } },
+  });
+
+  const atts = (initial || []).slice();
+
+  const TYPE_NAME = { 1: '照片', 2: '音频', 3: '视频', 4: '文件', 5: '文本' };
+
+  function renderList() {
+    if (!atts.length) {
+      listBox.setContent('{gray-fg}  (空，按 A 添加文件 / T 添加文本){/gray-fg}');
+    } else {
+      const lines = atts.map(function (a, i) {
+        const mark = i === sel ? '{black-fg}{yellow-bg} > {/yellow-bg}{/black-fg}' : '   ';
+        const desc2 = a.kind === 'text'
+          ? '[文本] ' + (a.text || '').slice(0, 40)
+          : '[' + (TYPE_NAME[a.fileType] || '文件') + '] ' + (a.name || a.path || '');
+        return mark + ' ' + desc2;
+      });
+      listBox.setContent(lines.join('\n'));
+    }
+    // 不用 setScrollPerc：它内部 _scrollBottom 会遍历子元素算高度，
+    // 在弹窗刚关闭的中间状态下有元素已 detach，触发
+    // "Cannot read properties of null (reading 'itop')"。
+    // 列表通常不满屏，直接 render 即可；满了再补 setScroll。
+    if (atts.length > (listBox.height - 2)) {
+      try { listBox.setScrollPerc(100); } catch (_) {}
+    }
+    screen.render();
+  }
+
+  const helpBar = blessed.box({
+    parent: screen, bottom: 1, left: 0, width: '100%', height: 1,
+    content: '  ↑↓ 选择   A 添加文件   T 添加文本   D 删除   Enter 提交   ESC 返回',
+    style: { fg: 'black', bg: 'blue' },
+  });
+  const statusBar = blessed.box({
+    parent: screen, bottom: 0, left: 0, width: '100%', height: 1,
+    content: '', tags: true,
+    style: { fg: 'black', bg: 'blue' },
+  });
+
+  function status(msg, color) {
+    statusBar.setContent('  ' + (msg || ''));
+    statusBar.style.fg = color || 'black';
+    screen.render();
+  }
+
+  // ── 添加文件（路径/链接，多个用空格分隔）──
+  // 注意：showInputPopup 是整页（内部 clearScreen），不是覆盖层。
+  // 确认后带着最新 atts 整页重绘本页。
+  function promptAddFiles() {
+    showInputPopup('添加打卡文件',
+      '输入文件路径或链接（多个用空格分隔）:',
+      function (input) {
+        const items = String(input || '').trim().split(/\s+/).filter(Boolean);
+        if (!items.length) { rerender(); return; }
+        items.forEach(function (p) {
+          atts.push({ kind: 'file', name: p.split('/').pop() || p, path: p, fileType: homework.clockFileTypeOf(p) });
+        });
+        rerender();
+      },
+      function () { rerender(); });
+  }
+
+  // ── 添加文本 ──
+  function promptAddText() {
+    showInputPopup('添加打卡文本', '输入打卡内容（如朗读感想）:',
+      function (input) {
+        const t = String(input || '').trim();
+        if (t) atts.push({ kind: 'text', text: t, fileType: 5 });
+        rerender();
+      },
+      function () { rerender(); });
+  }
+
+  function deleteSelected() {
+    if (!atts.length) return;
+    atts.splice(sel, 1);
+    if (sel >= atts.length) sel = Math.max(0, atts.length - 1);
+    status('已删除，剩 ' + atts.length + ' 项');
+    renderList();
+  }
+
+  function confirmSubmit() {
+    if (!atts.length) {
+      status('还没有添加任何打卡内容', 'red');
+      return;
+    }
+    showConfirmDialog('提交打卡', [
+      '将提交 ' + atts.length + ' 项打卡内容：',
+    ].concat(atts.slice(0, 5).map(function (a) {
+      return '  - ' + (a.kind === 'text' ? '[文本] ' + a.text.slice(0, 30) : (a.name || a.path));
+    })).concat(atts.length > 5 ? ['  ...'] : []), function onYes() {
+      cleanup();
+      onSubmit(atts.slice());
+    }, function onNo() {
+      rerender();
+    }, '确认提交');
+  }
+
+  function rerender() {
+    // 整页重绘（showInputPopup 是整页弹窗，必须重建本页）
+    showClockHomework(detail, atts, onSubmit, onCancel, sel);
+  }
+
+  function cleanup() {
+    screen.removeListener('keypress', onKeypress);
+  }
+
+  function onKeypress(ch, key) {
+    if (!key) return;
+    const name = key.name;
+    if (name === 'escape') { cleanup(); if (onCancel) onCancel(); return; }
+    if (name === 'up')   { sel = Math.max(0, sel - 1); renderList(); return; }
+    if (name === 'down') { sel = Math.min(Math.max(0, atts.length - 1), sel + 1); renderList(); return; }
+    if (ch === 'a' || ch === 'A') { promptAddFiles(); return; }
+    if (ch === 't' || ch === 'T') { promptAddText(); return; }
+    if (ch === 'd' || ch === 'D') { deleteSelected(); return; }
+    if (name === 'enter' || name === 'return') { if (enterGuard.ignore()) return; confirmSubmit(); return; }
+  }
+  screen.on('keypress', onKeypress);
+
+  renderList();
+  status('提示: 文件可填本地路径(自动上传)或链接; 文本用于朗读感想等');
 }
 
 // ─────────────────────────────────────────────
@@ -3895,4 +4076,5 @@ module.exports = {
   showBatchProgress,
   showBatchResult,
   showFileUploadTest,
+  showClockHomework,
 };
